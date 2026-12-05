@@ -1,10 +1,11 @@
 /// Internet (Online Room Code) multiplayer transport via lightweight WebSocket relay.
-/// Works seamlessly across 4G/5G mobile data and different WiFi/NAT networks.
+/// Works seamlessly across Android 4G/5G/WiFi and desktop preview via web_socket_channel.
 library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../engine/commands.dart';
 import '../engine/models.dart';
@@ -21,11 +22,11 @@ class OnlineSessionTransport implements GameSessionTransport {
   final _turnCtrl = StreamController<CommandTurnPacket>.broadcast();
   final _statusCtrl = StreamController<String>.broadcast();
 
-  final WebSocket _ws;
+  final WebSocketChannel _channel;
   int _localPlayerId = 1;
   LobbyState? _lobby;
 
-  OnlineSessionTransport._(this._ws);
+  OnlineSessionTransport._(this._channel);
 
   static Future<OnlineSessionTransport> createRoom({
     required String serverUrl,
@@ -64,12 +65,13 @@ class OnlineSessionTransport implements GameSessionTransport {
     required Map<String, dynamic> handshake,
   }) async {
     final normalized = _normalizeWsUrl(serverUrl);
-    final ws =
-        await WebSocket.connect(normalized).timeout(const Duration(seconds: 8));
-    final transport = OnlineSessionTransport._(ws);
+    final channel = WebSocketChannel.connect(Uri.parse(normalized));
+    await channel.ready.timeout(const Duration(seconds: 7));
+
+    final transport = OnlineSessionTransport._(channel);
     final ready = Completer<void>();
 
-    ws.listen(
+    channel.stream.listen(
       (raw) {
         final msg = jsonDecode(raw as String) as Map<String, dynamic>;
         final type = msg['type'] as String?;
@@ -117,7 +119,7 @@ class OnlineSessionTransport implements GameSessionTransport {
       },
     );
 
-    ws.add(jsonEncode(handshake));
+    channel.sink.add(jsonEncode(handshake));
     await ready.future.timeout(const Duration(seconds: 7));
     return transport;
   }
@@ -138,7 +140,7 @@ class OnlineSessionTransport implements GameSessionTransport {
 
   void _send(Map<String, dynamic> payload) {
     try {
-      _ws.add(jsonEncode(payload));
+      _channel.sink.add(jsonEncode(payload));
     } catch (_) {}
   }
 
@@ -225,7 +227,7 @@ class OnlineSessionTransport implements GameSessionTransport {
 
   @override
   Future<void> dispose() async {
-    await _ws.close();
+    await _channel.sink.close();
     await _lobbyCtrl.close();
     await _matchCtrl.close();
     await _turnCtrl.close();

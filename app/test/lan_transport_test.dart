@@ -26,11 +26,11 @@ void main() {
 
         // Wait until host lobby reflects the joined client name
         await Future<void>.delayed(const Duration(milliseconds: 120));
-        expect(host.currentLobby.players.length, equals(2));
+        expect(host.currentLobby!.players.length, equals(2));
 
         // Add AI bot and start match
         await host.addAiBot(difficulty: AiDifficulty.normal);
-        expect(host.currentLobby.players.length, equals(3));
+        expect(host.currentLobby!.players.length, equals(3));
 
         final hostStartF = host.matchStartStream.first;
         final clientStartF = client.matchStartStream.first;

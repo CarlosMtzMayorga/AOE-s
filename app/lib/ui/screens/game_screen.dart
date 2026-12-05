@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
@@ -659,6 +660,18 @@ class _GameScreenState extends State<GameScreen>
                       _activePointers = math.max(0, _activePointers - 1),
                   onPointerCancel: (_) =>
                       _activePointers = math.max(0, _activePointers - 1),
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent) {
+                      final factor = event.scrollDelta.dy < 0 ? 1.12 : 0.89;
+                      setState(() {
+                        _camera.zoomAround(
+                          _camera.zoom * factor,
+                          event.localPosition,
+                          _viewportSize,
+                        );
+                      });
+                    }
+                  },
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTapUp: _handleTapUp,
