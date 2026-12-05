@@ -300,6 +300,33 @@ function createRelayServer({ port = process.env.PORT || 8080 } = {}) {
         if (msg.cmd.p === myPlayerId) {
           room.pendingCmds.push(msg.cmd);
         }
+        return;
+      }
+
+      // 6. Chat message (works in Lobby and In-Game, supports All or Team-only)
+      if (type === 'chat') {
+        const text = String(msg.text || '').trim().slice(0, 140);
+        if (!text) return;
+        const sender = room.players.find((p) => p.playerId === myPlayerId);
+        if (!sender) return;
+        const teamOnly = Boolean(msg.teamOnly);
+        const chatMsg = {
+          senderId: sender.playerId,
+          senderName: sender.name,
+          colorIndex: sender.colorIndex,
+          text,
+          teamOnly,
+          timestampMs: Date.now(),
+        };
+        const encoded = JSON.stringify({ type: 'chat', msg: chatMsg });
+        for (const [pid, clientWs] of room.sockets.entries()) {
+          if (clientWs.readyState !== clientWs.OPEN) continue;
+          if (teamOnly) {
+            const target = room.players.find((p) => p.playerId === pid);
+            if (!target || target.team !== sender.team) continue;
+          }
+          clientWs.send(encoded);
+        }
       }
     });
 

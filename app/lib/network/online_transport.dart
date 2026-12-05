@@ -21,6 +21,8 @@ class OnlineSessionTransport implements GameSessionTransport {
   final _matchCtrl = StreamController<MatchConfig>.broadcast();
   final _turnCtrl = StreamController<CommandTurnPacket>.broadcast();
   final _statusCtrl = StreamController<String>.broadcast();
+  final _chatCtrl = StreamController<ChatMessage>.broadcast();
+  final List<ChatMessage> _chatHistory = [];
 
   final WebSocketChannel _channel;
   int _localPlayerId = 1;
@@ -100,6 +102,14 @@ class OnlineSessionTransport implements GameSessionTransport {
             msg['packet'] as Map<String, dynamic>,
           );
           if (!transport._turnCtrl.isClosed) transport._turnCtrl.add(pkt);
+        } else if (type == 'chat') {
+          final chat =
+              ChatMessage.fromJson(msg['msg'] as Map<String, dynamic>);
+          transport._chatHistory.add(chat);
+          if (transport._chatHistory.length > 50) {
+            transport._chatHistory.removeAt(0);
+          }
+          if (!transport._chatCtrl.isClosed) transport._chatCtrl.add(chat);
         } else if (type == 'error') {
           final err = (msg['message'] as String?) ?? 'Error del servidor';
           if (!ready.isCompleted) ready.completeError(Exception(err));
@@ -153,7 +163,11 @@ class OnlineSessionTransport implements GameSessionTransport {
   @override
   Stream<String> get statusStream => _statusCtrl.stream;
   @override
+  Stream<ChatMessage> get chatStream => _chatCtrl.stream;
+  @override
   LobbyState? get currentLobby => _lobby;
+  @override
+  List<ChatMessage> get chatHistory => List.unmodifiable(_chatHistory);
   @override
   int get localPlayerId => _localPlayerId;
   @override
@@ -226,11 +240,23 @@ class OnlineSessionTransport implements GameSessionTransport {
   }
 
   @override
+  void sendChat(String text, {bool teamOnly = false}) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return;
+    _send({
+      'type': 'chat',
+      'text': cleaned.length > 140 ? cleaned.substring(0, 140) : cleaned,
+      'teamOnly': teamOnly,
+    });
+  }
+
+  @override
   Future<void> dispose() async {
     await _channel.sink.close();
     await _lobbyCtrl.close();
     await _matchCtrl.close();
     await _turnCtrl.close();
     await _statusCtrl.close();
+    await _chatCtrl.close();
   }
 }

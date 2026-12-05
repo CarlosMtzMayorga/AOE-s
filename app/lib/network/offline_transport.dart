@@ -13,6 +13,8 @@ class OfflineSessionTransport implements GameSessionTransport {
   final _matchCtrl = StreamController<MatchConfig>.broadcast();
   final _turnCtrl = StreamController<CommandTurnPacket>.broadcast();
   final _statusCtrl = StreamController<String>.broadcast();
+  final _chatCtrl = StreamController<ChatMessage>.broadcast();
+  final List<ChatMessage> _chatHistory = [];
 
   LobbyState _lobby;
   int _nextId = 3;
@@ -55,9 +57,13 @@ class OfflineSessionTransport implements GameSessionTransport {
   Stream<CommandTurnPacket> get turnStream => _turnCtrl.stream;
   @override
   Stream<String> get statusStream => _statusCtrl.stream;
+  @override
+  Stream<ChatMessage> get chatStream => _chatCtrl.stream;
 
   @override
   LobbyState get currentLobby => _lobby;
+  @override
+  List<ChatMessage> get chatHistory => List.unmodifiable(_chatHistory);
   @override
   int get localPlayerId => 1;
   @override
@@ -171,6 +177,27 @@ class OfflineSessionTransport implements GameSessionTransport {
     _pendingCommands.add(cmd);
   }
 
+  @override
+  void sendChat(String text, {bool teamOnly = false}) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return;
+    final me = _lobby.players.firstWhere(
+      (p) => p.playerId == localPlayerId,
+      orElse: () => _lobby.players.first,
+    );
+    final msg = ChatMessage(
+      senderId: me.playerId,
+      senderName: me.name,
+      colorIndex: me.colorIndex,
+      text: cleaned.length > 140 ? cleaned.substring(0, 140) : cleaned,
+      teamOnly: teamOnly,
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    _chatHistory.add(msg);
+    if (_chatHistory.length > 50) _chatHistory.removeAt(0);
+    if (!_chatCtrl.isClosed) _chatCtrl.add(msg);
+  }
+
   List<GameCommand> drainOfflineCommands() {
     if (_pendingCommands.isEmpty) return const [];
     final copy = List<GameCommand>.from(_pendingCommands);
@@ -184,5 +211,6 @@ class OfflineSessionTransport implements GameSessionTransport {
     await _matchCtrl.close();
     await _turnCtrl.close();
     await _statusCtrl.close();
+    await _chatCtrl.close();
   }
 }

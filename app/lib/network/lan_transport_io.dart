@@ -148,6 +148,8 @@ class LanHostTransport implements GameSessionTransport {
   final _matchCtrl = StreamController<MatchConfig>.broadcast();
   final _turnCtrl = StreamController<CommandTurnPacket>.broadcast();
   final _statusCtrl = StreamController<String>.broadcast();
+  final _chatCtrl = StreamController<ChatMessage>.broadcast();
+  final List<ChatMessage> _chatHistory = [];
 
   HttpServer? _httpServer;
   RawDatagramSocket? _beaconSocket;
@@ -303,8 +305,49 @@ class LanHostTransport implements GameSessionTransport {
         if (cmd.playerId == playerId) {
           _pendingTurnCmds.add(cmd);
         }
+      } else if (type == 'chat') {
+        final text = ((msg['text'] as String?) ?? '').trim();
+        final teamOnly = (msg['teamOnly'] as bool?) ?? false;
+        if (text.isNotEmpty) {
+          _dispatchChat(playerId, text, teamOnly: teamOnly);
+        }
       }
     } catch (_) {}
+  }
+
+  void _dispatchChat(int senderId, String text, {required bool teamOnly}) {
+    final sender = _lobby.players.firstWhere(
+      (p) => p.playerId == senderId,
+      orElse: () => _lobby.players.first,
+    );
+    final chat = ChatMessage(
+      senderId: sender.playerId,
+      senderName: sender.name,
+      colorIndex: sender.colorIndex,
+      text: text.length > 140 ? text.substring(0, 140) : text,
+      teamOnly: teamOnly,
+      timestampMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    final payload = jsonEncode({'type': 'chat', 'msg': chat.toJson()});
+    final hostSlot = _lobby.players.firstWhere(
+      (p) => p.playerId == 1,
+      orElse: () => _lobby.players.first,
+    );
+    if (!teamOnly || hostSlot.team == sender.team) {
+      _chatHistory.add(chat);
+      if (_chatHistory.length > 50) _chatHistory.removeAt(0);
+      if (!_chatCtrl.isClosed) _chatCtrl.add(chat);
+    }
+    for (final entry in _clients.entries) {
+      final recipient = _lobby.players
+          .where((p) => p.playerId == entry.key)
+          .firstOrNull;
+      if (recipient == null) continue;
+      if (teamOnly && recipient.team != sender.team) continue;
+      try {
+        entry.value.add(payload);
+      } catch (_) {}
+    }
   }
 
   void _handleClientDisconnect(int playerId) {
@@ -344,7 +387,11 @@ class LanHostTransport implements GameSessionTransport {
   @override
   Stream<String> get statusStream => _statusCtrl.stream;
   @override
+  Stream<ChatMessage> get chatStream => _chatCtrl.stream;
+  @override
   LobbyState get currentLobby => _lobby;
+  @override
+  List<ChatMessage> get chatHistory => List.unmodifiable(_chatHistory);
   @override
   int get localPlayerId => 1;
   @override
@@ -480,6 +527,13 @@ class LanHostTransport implements GameSessionTransport {
   }
 
   @override
+  void sendChat(String text, {bool teamOnly = false}) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return;
+    _dispatchChat(localPlayerId, cleaned, teamOnly: teamOnly);
+  }
+
+  @override
   Future<void> dispose() async {
     _beaconTimer?.cancel();
     _turnTimer?.cancel();
@@ -493,6 +547,7 @@ class LanHostTransport implements GameSessionTransport {
     await _matchCtrl.close();
     await _turnCtrl.close();
     await _statusCtrl.close();
+    await _chatCtrl.close();
   }
 }
 
@@ -502,6 +557,8 @@ class LanClientTransport implements GameSessionTransport {
   final _matchCtrl = StreamController<MatchConfig>.broadcast();
   final _turnCtrl = StreamController<CommandTurnPacket>.broadcast();
   final _statusCtrl = StreamController<String>.broadcast();
+  final _chatCtrl = StreamController<ChatMessage>.broadcast();
+  final List<ChatMessage> _chatHistory = [];
 
   final WebSocket _ws;
   int _localPlayerId = 2;
@@ -547,6 +604,12 @@ class LanClientTransport implements GameSessionTransport {
             msg['packet'] as Map<String, dynamic>,
           );
           if (!client._turnCtrl.isClosed) client._turnCtrl.add(pkt);
+        } else if (type == 'chat') {
+          final chat =
+              ChatMessage.fromJson(msg['msg'] as Map<String, dynamic>);
+          client._chatHistory.add(chat);
+          if (client._chatHistory.length > 50) client._chatHistory.removeAt(0);
+          if (!client._chatCtrl.isClosed) client._chatCtrl.add(chat);
         } else if (type == 'error') {
           final err = (msg['message'] as String?) ?? 'Error de conexión';
           if (!readyCompleter.isCompleted) {
@@ -580,7 +643,11 @@ class LanClientTransport implements GameSessionTransport {
   @override
   Stream<String> get statusStream => _statusCtrl.stream;
   @override
+  Stream<ChatMessage> get chatStream => _chatCtrl.stream;
+  @override
   LobbyState? get currentLobby => _lobby;
+  @override
+  List<ChatMessage> get chatHistory => List.unmodifiable(_chatHistory);
   @override
   int get localPlayerId => _localPlayerId;
   @override
@@ -633,11 +700,23 @@ class LanClientTransport implements GameSessionTransport {
   }
 
   @override
+  void sendChat(String text, {bool teamOnly = false}) {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) return;
+    _ws.add(jsonEncode({
+      'type': 'chat',
+      'text': cleaned.length > 140 ? cleaned.substring(0, 140) : cleaned,
+      'teamOnly': teamOnly,
+    }));
+  }
+
+  @override
   Future<void> dispose() async {
     await _ws.close();
     await _lobbyCtrl.close();
     await _matchCtrl.close();
     await _turnCtrl.close();
     await _statusCtrl.close();
+    await _chatCtrl.close();
   }
 }

@@ -61,6 +61,13 @@ void main() {
         expect(turns[0].executeTick, equals(turns[1].executeTick));
         expect(turns[0].commands.first.targetX, closeTo(19.5, 0.05));
         expect(turns[1].commands.first.entityIds, equals([7, 8]));
+
+        // Client sends chat and host receives it
+        final hostChatF =
+            host.chatStream.first.timeout(const Duration(seconds: 2));
+        client.sendChat('¡Ataca por el norte!');
+        final chatMsg = await hostChatF;
+        expect(chatMsg.text, equals('¡Ataca por el norte!'));
       } finally {
         await client.dispose();
       }

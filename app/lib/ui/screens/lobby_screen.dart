@@ -10,6 +10,7 @@ import '../../audio/sound_manager.dart';
 import '../../engine/entities.dart';
 import '../../engine/models.dart';
 import '../../network/transport.dart';
+import '../widgets/chat_widgets.dart';
 import 'game_screen.dart';
 
 class LobbyScreen extends StatefulWidget {
@@ -23,15 +24,23 @@ class LobbyScreen extends StatefulWidget {
 
 class _LobbyScreenState extends State<LobbyScreen> {
   LobbyState? _lobby;
+  final List<ChatMessage> _chatMessages = [];
   StreamSubscription<LobbyState>? _lobbySub;
   StreamSubscription<MatchConfig>? _matchSub;
   StreamSubscription<String>? _statusSub;
+  StreamSubscription<ChatMessage>? _chatSub;
   bool _navigatedToGame = false;
 
   @override
   void initState() {
     super.initState();
     _lobby = widget.transport.currentLobby;
+    _chatMessages.addAll(widget.transport.chatHistory);
+    _chatSub = widget.transport.chatStream.listen((msg) {
+      if (mounted) {
+        setState(() => _chatMessages.add(msg));
+      }
+    });
     _lobbySub = widget.transport.lobbyStream.listen((state) {
       if (mounted) setState(() => _lobby = state);
     });
@@ -63,6 +72,7 @@ class _LobbyScreenState extends State<LobbyScreen> {
     _lobbySub?.cancel();
     _matchSub?.cancel();
     _statusSub?.cancel();
+    _chatSub?.cancel();
     if (!_navigatedToGame) {
       widget.transport.dispose();
     }
@@ -547,7 +557,17 @@ class _LobbyScreenState extends State<LobbyScreen> {
               ),
             ],
           ),
-          const Spacer(),
+          const SizedBox(height: 6),
+          Expanded(
+            child: LobbyChatBox(
+              messages: _chatMessages,
+              onSend: (text) {
+                SoundManager.instance.play(SoundCue.uiClick);
+                widget.transport.sendChat(text);
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
           if (!canStart)
             const Padding(
               padding: EdgeInsets.only(bottom: 6),

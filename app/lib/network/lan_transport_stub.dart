@@ -39,7 +39,11 @@ class LanHostTransport implements GameSessionTransport {
   @override
   Stream<String> get statusStream => const Stream.empty();
   @override
+  Stream<ChatMessage> get chatStream => const Stream.empty();
+  @override
   LobbyState? get currentLobby => null;
+  @override
+  List<ChatMessage> get chatHistory => const [];
   @override
   int get localPlayerId => 1;
   @override
@@ -60,6 +64,8 @@ class LanHostTransport implements GameSessionTransport {
   Future<void> startMatch() async {}
   @override
   void sendCommand(GameCommand cmd) {}
+  @override
+  void sendChat(String text, {bool teamOnly = false}) {}
   @override
   Future<void> dispose() async {}
 }
@@ -85,7 +91,11 @@ class LanClientTransport implements GameSessionTransport {
   @override
   Stream<String> get statusStream => const Stream.empty();
   @override
+  Stream<ChatMessage> get chatStream => const Stream.empty();
+  @override
   LobbyState? get currentLobby => null;
+  @override
+  List<ChatMessage> get chatHistory => const [];
   @override
   int get localPlayerId => 2;
   @override
@@ -106,6 +116,8 @@ class LanClientTransport implements GameSessionTransport {
   Future<void> startMatch() async {}
   @override
   void sendCommand(GameCommand cmd) {}
+  @override
+  void sendChat(String text, {bool teamOnly = false}) {}
   @override
   Future<void> dispose() async {}
 }

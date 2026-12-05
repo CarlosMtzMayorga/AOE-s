@@ -20,6 +20,7 @@ import '../../network/offline_transport.dart';
 import '../../network/transport.dart';
 import '../../renderer/iso_camera.dart';
 import '../../renderer/iso_world_painter.dart';
+import '../widgets/chat_widgets.dart';
 import '../widgets/minimap_widget.dart';
 
 class GameScreen extends StatefulWidget {
@@ -70,6 +71,10 @@ class _GameScreenState extends State<GameScreen>
   int _highestAuthorizedTick = 0;
   StreamSubscription<CommandTurnPacket>? _turnSub;
   StreamSubscription<String>? _statusSub;
+  StreamSubscription<ChatMessage>? _chatSub;
+  final List<ChatMessage> _chatMessages = [];
+  bool _chatOpen = false;
+  int _unreadChatCount = 0;
   String? _toastMessage;
   Timer? _toastTimer;
 
@@ -91,6 +96,19 @@ class _GameScreenState extends State<GameScreen>
 
     SoundManager.instance.play(SoundCue.horn);
 
+    _chatMessages.addAll(widget.transport.chatHistory);
+    _chatSub = widget.transport.chatStream.listen((msg) {
+      if (!mounted) return;
+      setState(() {
+        _chatMessages.add(msg);
+        if (_chatMessages.length > 50) _chatMessages.removeAt(0);
+        if (!_chatOpen && msg.senderId != widget.matchConfig.localPlayerId) {
+          _unreadChatCount++;
+        }
+      });
+      SoundManager.instance.play(SoundCue.uiClick);
+    });
+
     if (widget.transport.isMultiplayer) {
       _turnSub = widget.transport.turnStream.listen((packet) {
         _turnBuffer[packet.executeTick] = packet.commands;
@@ -111,6 +129,7 @@ class _GameScreenState extends State<GameScreen>
     _ticker.dispose();
     _turnSub?.cancel();
     _statusSub?.cancel();
+    _chatSub?.cancel();
     _toastTimer?.cancel();
     super.dispose();
   }
@@ -706,6 +725,31 @@ class _GameScreenState extends State<GameScreen>
                 child: _buildTopBar(local, popUsed, popCap),
               ),
 
+              // 2b. Floating live chat feed (click-through when chat drawer is closed)
+              if (!_chatOpen)
+                Positioned(
+                  top: 48,
+                  left: 12,
+                  child: FloatingChatFeed(
+                    messages: _chatMessages,
+                    nowMs: DateTime.now().millisecondsSinceEpoch,
+                  ),
+                ),
+
+              // 2c. Collapsible Interactive Chat Drawer
+              if (_chatOpen)
+                Positioned(
+                  top: 48,
+                  right: 12,
+                  child: ChatDrawerOverlay(
+                    messages: _chatMessages,
+                    onSend: (text, teamOnly) {
+                      widget.transport.sendChat(text, teamOnly: teamOnly);
+                    },
+                    onClose: () => setState(() => _chatOpen = false),
+                  ),
+                ),
+
               // 3. Building Placement Mode Banner
               if (_placementMode != null)
                 Positioned(
@@ -951,6 +995,51 @@ class _GameScreenState extends State<GameScreen>
                   color: Color(0xFFFFECB3),
                   fontWeight: FontWeight.w700,
                   fontSize: 13,
+                ),
+              ),
+              const SizedBox(width: 10),
+              InkWell(
+                onTap: () {
+                  SoundManager.instance.play(SoundCue.uiClick);
+                  setState(() {
+                    _chatOpen = !_chatOpen;
+                    if (_chatOpen) _unreadChatCount = 0;
+                  });
+                },
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      _chatOpen ? Icons.chat_bubble : Icons.chat_bubble_outline,
+                      color: _chatOpen
+                          ? const Color(0xFFFFD54F)
+                          : const Color(0xFFD7C299),
+                      size: 19,
+                    ),
+                    if (_unreadChatCount > 0)
+                      Positioned(
+                        top: -5,
+                        right: -6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFE53935),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            '$_unreadChatCount',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
               const SizedBox(width: 10),

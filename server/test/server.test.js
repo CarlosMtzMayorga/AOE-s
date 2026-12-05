@@ -69,6 +69,14 @@ test('Online relay: create room, join with code, start match, and sync lockstep 
   assert.deepEqual(hostTurn.packet.cmds[0], cmd);
   assert.deepEqual(guestTurn.packet.cmds[0], cmd);
 
+  // Chat message relayed to everyone in the room
+  const hostChatP = waitForMessage(host, (m) => m.type === 'chat');
+  const guestChatP = waitForMessage(guest, (m) => m.type === 'chat');
+  guest.send(JSON.stringify({ type: 'chat', text: '¡11 jaja voy con Minotauros!', teamOnly: false }));
+  const [hostChat, guestChat] = await Promise.all([hostChatP, guestChatP]);
+  assert.equal(hostChat.msg.senderName, 'Hermano');
+  assert.equal(guestChat.msg.text, '¡11 jaja voy con Minotauros!');
+
   host.close();
   guest.close();
   await server.close();

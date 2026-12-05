@@ -94,13 +94,52 @@ class DiscoveredLanRoom {
   });
 }
 
+class ChatMessage {
+  final int senderId;
+  final String senderName;
+  final int colorIndex;
+  final String text;
+  final bool teamOnly;
+  final int timestampMs;
+
+  const ChatMessage({
+    required this.senderId,
+    required this.senderName,
+    required this.colorIndex,
+    required this.text,
+    this.teamOnly = false,
+    required this.timestampMs,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'senderId': senderId,
+        'senderName': senderName,
+        'colorIndex': colorIndex,
+        'text': text,
+        'teamOnly': teamOnly,
+        'timestampMs': timestampMs,
+      };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+        senderId: (json['senderId'] as int?) ?? 0,
+        senderName: (json['senderName'] as String?) ?? 'Jugador',
+        colorIndex: (json['colorIndex'] as int?) ?? 0,
+        text: (json['text'] as String?) ?? '',
+        teamOnly: (json['teamOnly'] as bool?) ?? false,
+        timestampMs: (json['timestampMs'] as int?) ??
+            DateTime.now().millisecondsSinceEpoch,
+      );
+}
+
 abstract class GameSessionTransport {
   Stream<LobbyState> get lobbyStream;
   Stream<MatchConfig> get matchStartStream;
   Stream<CommandTurnPacket> get turnStream;
   Stream<String> get statusStream;
+  Stream<ChatMessage> get chatStream;
 
   LobbyState? get currentLobby;
+  List<ChatMessage> get chatHistory;
   int get localPlayerId;
   bool get isHost;
   bool get isMultiplayer;
@@ -128,5 +167,6 @@ abstract class GameSessionTransport {
   Future<void> removeSlot(int playerId);
   Future<void> startMatch();
   void sendCommand(GameCommand cmd);
+  void sendChat(String text, {bool teamOnly = false});
   Future<void> dispose();
 }
