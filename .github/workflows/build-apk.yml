@@ -1,0 +1,70 @@
+name: Build Android APK & Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Optional default online relay server WSS URL'
+        required: false
+        default: ''
+
+jobs:
+  test-server:
+    name: Test Online Relay Server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install & test server
+        working-directory: server
+        run: |
+          npm install
+          npm test
+
+  build-android-apk:
+    name: Test & Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Flutter dependencies
+        working-directory: app
+        run: flutter pub get
+
+      - name: Analyze & Run Unit Tests
+        working-directory: app
+        run: |
+          flutter analyze
+          flutter test
+
+      - name: Build Release APK
+        working-directory: app
+        run: |
+          if [ -n "${{ github.event.inputs.server_url }}" ]; then
+            flutter build apk --release --dart-define=DEFAULT_SERVER_URL=${{ github.event.inputs.server_url }}
+          else
+            flutter build apk --release
+          fi
+
+      - name: Upload AgeOfRealms APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AgeOfRealms-Android-APK
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
