@@ -72,6 +72,7 @@ class _GameScreenState extends State<GameScreen>
   Rect? _selectionBox;
   int _lastTapUnitId = -1;
   int _lastTapMs = 0;
+  int _idleVillCycleIndex = 0;
 
   // Multiplayer lockstep turn queue
   final SplayTreeMap<int, List<GameCommand>> _turnBuffer = SplayTreeMap();
@@ -654,21 +655,28 @@ class _GameScreenState extends State<GameScreen>
 
   void _selectIdleVillager() {
     final localId = widget.matchConfig.localPlayerId;
-    final idle = _sim.units.where((u) =>
-        u.playerId == localId &&
-        u.isAlive &&
-        u.type == UnitType.villager &&
-        u.targetResourceId < 0 &&
-        u.buildTargetId < 0 &&
-        !u.hasMoveOrder &&
-        !u.returningToDropOff);
-    final v = idle.firstOrNull ??
-        _sim.units
-            .where((u) =>
-                u.playerId == localId &&
-                u.isAlive &&
-                u.type == UnitType.villager)
-            .firstOrNull;
+    final idle = _sim.units
+        .where((u) =>
+            u.playerId == localId &&
+            u.isAlive &&
+            u.type == UnitType.villager &&
+            u.targetResourceId < 0 &&
+            u.buildTargetId < 0 &&
+            !u.hasMoveOrder &&
+            !u.returningToDropOff)
+        .toList();
+    final UnitEntity? v;
+    if (idle.isNotEmpty) {
+      v = idle[_idleVillCycleIndex % idle.length];
+      _idleVillCycleIndex = (_idleVillCycleIndex + 1) % idle.length;
+    } else {
+      v = _sim.units
+          .where((u) =>
+              u.playerId == localId &&
+              u.isAlive &&
+              u.type == UnitType.villager)
+          .firstOrNull;
+    }
     if (v == null) {
       _showToast('No quedan aldeanos');
       return;
@@ -678,7 +686,7 @@ class _GameScreenState extends State<GameScreen>
       _selectedBuildingId = null;
       _selectedUnitIds
         ..clear()
-        ..add(v.id);
+        ..add(v!.id);
       _camera.centerOnWorld(v.x, v.y);
     });
     SoundManager.instance.play(SoundCue.uiClick);
@@ -853,10 +861,22 @@ class _GameScreenState extends State<GameScreen>
                 child: _buildTopBar(local, popUsed, popCap),
               ),
 
-              // 2b. Floating live chat feed (click-through when chat drawer is closed)
-              if (!_chatOpen)
+              // 2a. Age-of-Mythology style Glowing Idle Villager Portrait Alert (Top-Left!)
+              if (idleVillCount > 0)
                 Positioned(
                   top: 48,
+                  left: 12,
+                  child: _IdleVillagerAlertWidget(
+                    count: idleVillCount,
+                    pulse: 0.5 + 0.5 * math.sin(_animClock * 4.5),
+                    onTap: _selectIdleVillager,
+                  ),
+                ),
+
+              // 2b. Floating live chat feed (shifts below idle alert when visible)
+              if (!_chatOpen)
+                Positioned(
+                  top: idleVillCount > 0 ? 116 : 48,
                   left: 12,
                   child: FloatingChatFeed(
                     messages: _chatMessages,
@@ -2094,6 +2114,121 @@ class _CommandButton extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+
+/// Age-of-Mythology style glowing circular Idle Villager Portrait Alert Banner.
+class _IdleVillagerAlertWidget extends StatelessWidget {
+  final int count;
+  final double pulse;
+  final VoidCallback onTap;
+
+  const _IdleVillagerAlertWidget({
+    required this.count,
+    required this.pulse,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final glowAlpha = (0.45 + 0.45 * pulse).clamp(0.0, 1.0);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(32),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Color.lerp(
+                      const Color(0xFFFF8F00),
+                      const Color(0xFFFFEB3B),
+                      pulse,
+                    )!,
+                    width: 2.8,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFFF6D00).withValues(alpha: glowAlpha),
+                      blurRadius: 12 + pulse * 6,
+                      spreadRadius: 1.5,
+                    ),
+                  ],
+                ),
+                child: ClipOval(
+                  child: Image.asset(
+                    'assets/images/idle_villager.jpg',
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, _, _) => Container(
+                      color: const Color(0xFF3E2723),
+                      child: const Icon(
+                        Icons.person_search,
+                        color: Color(0xFFFFD54F),
+                        size: 30,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                right: -3,
+                bottom: -2,
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFC62828),
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: const Color(0xFFFFE082),
+                      width: 1.6,
+                    ),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: const Color(0xDD1A130C),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xAAC8A054)),
+              boxShadow: const [
+                BoxShadow(color: Color(0x88000000), blurRadius: 6),
+              ],
+            ),
+            child: Text(
+              'ALDEANOS INACTIVOS: $count',
+              style: const TextStyle(
+                color: Color(0xFFFFF8E1),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w900,
+                letterSpacing: 0.6,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
