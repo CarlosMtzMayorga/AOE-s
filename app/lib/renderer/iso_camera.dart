@@ -111,6 +111,20 @@ class IsoCamera {
     targetYaw += deltaRadians;
   }
 
+  /// Rotates immediately to the next exact 90° cardinal isometric view (0°, 90°, 180°, 270°)
+  /// so multi-angle 3D buildings stay 100% locked to their ground footprint with zero turntable twist!
+  void stepCardinal90Immediate(int dir, Size viewport) {
+    const step = math.pi * 0.5;
+    final nextYaw = (yaw / step).round() * step + dir * step;
+    setYawImmediate(nextYaw, viewport);
+  }
+
+  /// Resets camera immediately back to classic North (0°).
+  void resetNorthImmediate(Size viewport) {
+    final nearestFull = (yaw / (math.pi * 2)).round() * (math.pi * 2);
+    setYawImmediate(nearestFull, viewport);
+  }
+
   /// Smoothly rotates to the next exact 90° cardinal isometric view (0°, 90°, 180°, 270°).
   void stepCardinal90(int dir) {
     const step = math.pi * 0.5;

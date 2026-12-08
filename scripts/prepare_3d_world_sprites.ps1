@@ -13,6 +13,47 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 
 public static class WorldSpritePrep {
+    /// Crops a 4-angle set of centered Blender renders using ONE unified symmetric bounding box
+    /// around the original image center so the building's 3D ground pivot stays 100% locked across all 4 angles!
+    public static void CropAngleSetAndSave(string[] srcPaths, string[] dstPaths, int maxDim, int pad) {
+        int imgW = 0, imgH = 0;
+        int maxHalfW = 1, minY = int.MaxValue, maxY = -1;
+        foreach (var sp in srcPaths) {
+            using (var src = new Bitmap(sp)) {
+                imgW = src.Width;
+                imgH = src.Height;
+                int cx = imgW / 2;
+                for (int y = 0; y < imgH; y++) {
+                    for (int x = 0; x < imgW; x++) {
+                        if (src.GetPixel(x, y).A > 20) {
+                            int dx = Math.Abs(x - cx);
+                            if (dx > maxHalfW) maxHalfW = dx;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+            }
+        }
+        int cxFinal = imgW / 2;
+        int left = Math.Max(0, cxFinal - maxHalfW - pad);
+        int right = Math.Min(imgW - 1, cxFinal + maxHalfW + pad);
+        int top = Math.Max(0, minY - pad);
+        int bottom = Math.Min(imgH - 1, maxY + pad);
+        int cw = right - left + 1;
+        int ch = bottom - top + 1;
+
+        for (int i = 0; i < srcPaths.Length; i++) {
+            using (var src = new Bitmap(srcPaths[i]))
+            using (var cropped = new Bitmap(cw, ch, PixelFormat.Format32bppArgb)) {
+                using (var g = Graphics.FromImage(cropped)) {
+                    g.DrawImage(src, new Rectangle(0, 0, cw, ch), new Rectangle(left, top, cw, ch), GraphicsUnit.Pixel);
+                }
+                SaveResized(cropped, dstPaths[i], maxDim);
+            }
+        }
+    }
+
     public static void CropAndSave(string srcPath, string dstPath, int maxDim, int pad) {
         using (var src = new Bitmap(srcPath)) {
             var cropped = TightCrop(src, pad);
@@ -250,37 +291,33 @@ public static class WorldSpritePrep {
 
 Write-Host "Preparing 3D world sprites into $outDir ..."
 
-# Buildings (4 true 90° isometric rotation angles [q=0:SE, q=1:SW, q=2:NW, q=3:NE] for Town Centers & Houses!)
+# Buildings (4 true 90° isometric rotation angles [q=0:SE, q=1:SW, q=2:NW, q=3:NE] with 100% locked Blender ground pivot!)
 # Archaic Town Center (building_2: 01=SE, 00=SW, 03=NW, 02=NE)
 $tcArchaicMap = @('01', '00', '03', '02')
-for ($q = 0; $q -lt 4; $q++) {
-    $idx = $tcArchaicMap[$q]
-    [WorldSpritePrep]::CropAndSave("$scratch\buildings\building_2\128x64_shaded\building2_128x64_$idx.png", "$outDir\tc_archaic_$q.png", 268, 2)
-}
+$tcArchaicSrc = $tcArchaicMap | ForEach-Object { "$scratch\buildings\building_2\128x64_shaded\building2_128x64_$_.png" }
+$tcArchaicDst = 0..3 | ForEach-Object { "$outDir\tc_archaic_$_.png" }
+[WorldSpritePrep]::CropAngleSetAndSave([string[]]$tcArchaicSrc, [string[]]$tcArchaicDst, 280, 2)
 
 # Classical Town Center Manor with Keep & Stone Steps (bp3/building_2: 02=SE, 01=SW, 00=NW, 03=NE)
 $tcClassicalMap = @('02', '01', '00', '03')
-for ($q = 0; $q -lt 4; $q++) {
-    $idx = $tcClassicalMap[$q]
-    [WorldSpritePrep]::CropAndSave("$scratch\bp3\files\building_2\128x64_shaded\b2_128x64_shaded_$idx.png", "$outDir\tc_classical_$q.png", 280, 2)
-}
+$tcClassicalSrc = $tcClassicalMap | ForEach-Object { "$scratch\bp3\files\building_2\128x64_shaded\b2_128x64_shaded_$_.png" }
+$tcClassicalDst = 0..3 | ForEach-Object { "$outDir\tc_classical_$_.png" }
+[WorldSpritePrep]::CropAngleSetAndSave([string[]]$tcClassicalSrc, [string[]]$tcClassicalDst, 290, 2)
 
 # Mythic Town Center Stone Castle
 [WorldSpritePrep]::CropAndSave("$scratch\rts\castle.png", "$outDir\tc_castle.png", 290, 2)
 
 # Archaic Houses (building_1: 00=SE, 03=SW, 02=NW, 01=NE)
 $houseMap = @('00', '03', '02', '01')
-for ($q = 0; $q -lt 4; $q++) {
-    $idx = $houseMap[$q]
-    [WorldSpritePrep]::CropAndSave("$scratch\buildings\building_1\128x64_shaded\building1_128x64_$idx.png", "$outDir\house_$q.png", 210, 2)
-}
+$houseSrc = $houseMap | ForEach-Object { "$scratch\buildings\building_1\128x64_shaded\building1_128x64_$_.png" }
+$houseDst = 0..3 | ForEach-Object { "$outDir\house_$_.png" }
+[WorldSpritePrep]::CropAngleSetAndSave([string[]]$houseSrc, [string[]]$houseDst, 220, 2)
 
 # Classical/Mythic Upgraded 2-Story Houses (bp3/building_1: 00=SE, 03=SW, 02=NW, 01=NE)
 $houseUpgMap = @('00', '03', '02', '01')
-for ($q = 0; $q -lt 4; $q++) {
-    $idx = $houseUpgMap[$q]
-    [WorldSpritePrep]::CropAndSave("$scratch\bp3\files\building_1\128x64_shaded\b1_128x64_shaded_$idx.png", "$outDir\house_upg_$q.png", 220, 2)
-}
+$houseUpgSrc = $houseUpgMap | ForEach-Object { "$scratch\bp3\files\building_1\128x64_shaded\b1_128x64_shaded_$_.png" }
+$houseUpgDst = 0..3 | ForEach-Object { "$outDir\house_upg_$_.png" }
+[WorldSpritePrep]::CropAngleSetAndSave([string[]]$houseUpgSrc, [string[]]$houseUpgDst, 226, 2)
 
 # Remove legacy single-angle tc_archaic / house files so assets stay clean
 foreach ($old in @('tc_archaic.png', 'house.png', 'house_upg.png')) {
