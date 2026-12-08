@@ -19,6 +19,7 @@ import '../../engine/models.dart';
 import '../../engine/simulation.dart';
 import '../../network/offline_transport.dart';
 import '../../network/transport.dart';
+import '../../renderer/game_textures.dart';
 import '../../renderer/iso_camera.dart';
 import '../../renderer/iso_world_painter.dart';
 import '../widgets/chat_widgets.dart';
@@ -88,6 +89,9 @@ class _GameScreenState extends State<GameScreen>
   void initState() {
     super.initState();
     SoundManager.instance.init();
+    GameTextures.instance.ensureLoaded().then((_) {
+      if (mounted) setState(() {});
+    });
     _sim = RtsSimulation.create(widget.matchConfig);
 
     // Center camera on local player's Town Center

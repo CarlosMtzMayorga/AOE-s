@@ -3,6 +3,7 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui';
 
 import '../engine/game_map.dart';
@@ -171,6 +172,46 @@ class IsoCamera {
     final maxIsoY = GameMap.height * tileH * 1.15;
     camX = camX.clamp(-maxIsoX, maxIsoX);
     camY = camY.clamp(-240.0, maxIsoY);
+  }
+
+  /// Exact 4x4 affine matrix mapping seamless 128x128 texture space directly onto
+  /// the rotated isometric ground plane so terrain textures NEVER swim when panning/rotating!
+  Float64List terrainShaderMatrix(
+    Size viewport, {
+    double texelsPerTile = 44.0,
+    double worldOffsetX = 0.0,
+    double worldOffsetY = 0.0,
+  }) {
+    final o = worldToScreen(worldOffsetX, worldOffsetY, viewport);
+    final ex = worldToScreen(worldOffsetX + 1.0, worldOffsetY, viewport) - o;
+    final ey = worldToScreen(worldOffsetX, worldOffsetY + 1.0, viewport) - o;
+    final invT = 1.0 / texelsPerTile;
+    return Float64List.fromList([
+      ex.dx * invT, ex.dy * invT, 0, 0,
+      ey.dx * invT, ey.dy * invT, 0, 0,
+      0,            0,            1, 0,
+      o.dx,         o.dy,         0, 1,
+    ]);
+  }
+
+  /// Exact 4x4 affine matrix shearing a 128x128 wall texture along an arbitrary 3D wall edge (pA -> pB).
+  static Float64List wallShaderMatrix({
+    required Offset pA,
+    required Offset pB,
+    required double wallH,
+    required double zoom,
+    double tileSpan = 2.0,
+  }) {
+    final uScale = 1.0 / (tileSpan * 52.0);
+    final vScale = 0.65 * zoom;
+    final dx = (pB.dx - pA.dx) * uScale;
+    final dy = (pB.dy - pA.dy) * uScale;
+    return Float64List.fromList([
+      dx,   dy,            0, 0,
+      0,    vScale,        0, 0,
+      0,    0,             1, 0,
+      pA.dx, pA.dy - wallH, 0, 1,
+    ]);
   }
 
   /// Returns visible world tile bounds [minX, maxX, minY, maxY] for fast viewport culling.
