@@ -70,7 +70,7 @@ class SoundManager {
     try {
       await _musicPlayer!.stop();
       await _musicPlayer!.setReleaseMode(ReleaseMode.loop);
-      await _musicPlayer!.setVolume(0.32);
+      await _musicPlayer!.setVolume(0.54);
       await _musicPlayer!.play(AssetSource(asset));
       _currentTrack = track;
     } catch (_) {

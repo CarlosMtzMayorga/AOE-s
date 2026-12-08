@@ -349,33 +349,38 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return Listener(
+      onPointerDown: (_) => SoundManager.instance.ensureMusicPlaying(),
+      child: Scaffold(
       backgroundColor: const Color(0xFF14100C),
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Painterly Mediterranean Golden-Hour Key Art
+          // Epic Start Screen Artwork (full-bleed unobstructed hero presentation!)
           Image.asset(
             'assets/images/menu_bg.jpg',
             fit: BoxFit.cover,
+            alignment: Alignment.center,
           ),
-          // Warm cinematic gradient vignette for high-contrast legible buttons
+          // Subtle top & bottom gradient scrim ONLY where controls sit so the artwork shines!
           Container(
             decoration: const BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
+                stops: [0.0, 0.22, 0.64, 1.0],
                 colors: [
-                  Color(0x99120D08),
-                  Color(0x55120D08),
-                  Color(0xE0140E08),
+                  Color(0x880E0A06),
+                  Color(0x000E0A06),
+                  Color(0x180E0A06),
+                  Color(0xE8120C07),
                 ],
               ),
             ),
           ),
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 10),
               child: Column(
                 children: [
                   // Top Profile & Audio Row
@@ -412,6 +417,27 @@ class _HomeScreenState extends State<HomeScreen> {
                               const Icon(Icons.edit,
                                   color: Color(0xFFD7C299), size: 13),
                             ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xAA1A120A),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: const Color(0x88C8A054)),
+                        ),
+                        child: const Text(
+                          'AGE OF REALMS',
+                          style: TextStyle(
+                            color: Color(0xFFFFE082),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.8,
                           ),
                         ),
                       ),
@@ -452,57 +478,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
                   ),
                   const Spacer(),
-                  // Epic Emblem & Game Title
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(14),
-                        child: Image.asset(
-                          'assets/images/app_icon.jpg',
-                          width: 58,
-                          height: 58,
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      const Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'AGE OF REALMS',
-                            style: TextStyle(
-                              color: Color(0xFFFFE082),
-                              fontSize: 32,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 3.0,
-                              shadows: [
-                                Shadow(
-                                  color: Colors.black,
-                                  blurRadius: 12,
-                                  offset: Offset(0, 3),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Text(
-                            'GUERRAS MÍTICAS  •  RTS MULTIJUGADOR MÓVIL',
-                            style: TextStyle(
-                              color: Color(0xFFF5EFE0),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: 2.0,
-                              shadows: [
-                                Shadow(color: Colors.black, blurRadius: 8),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  const Spacer(),
-                  // 3 Main Mode Cards (Landscape row!)
+                  // 3 Main Mode Cards anchored cleanly at the bottom so the hero artwork stays clear!
                   if (_busy)
                     const Padding(
                       padding: EdgeInsets.all(18),
@@ -550,6 +526,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 }
