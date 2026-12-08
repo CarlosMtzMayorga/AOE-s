@@ -1,6 +1,9 @@
+import 'dart:ui';
+
 import 'package:age_of_realms/engine/commands.dart';
 import 'package:age_of_realms/engine/models.dart';
 import 'package:age_of_realms/engine/simulation.dart';
+import 'package:age_of_realms/renderer/iso_camera.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 MatchConfig _makeTestConfig({int seed = 4242, bool aiOpponent = true}) {
@@ -214,6 +217,22 @@ void main() {
       expect(parsed.targetX, closeTo(cmd.targetX, 0.02));
       expect(parsed.targetY, closeTo(cmd.targetY, 0.02));
       expect(parsed.buildingType, equals(cmd.buildingType));
+    });
+
+    test('IsoCamera worldToScreen and screenToWorld stay exact at all 4 rotation angles',
+        () {
+      final cam = IsoCamera();
+      const viewport = Size(1280, 720);
+      cam.centerOnWorld(14.5, 19.25);
+
+      for (int step = 0; step < 4; step++) {
+        final screenPt = cam.worldToScreen(17.4, 21.8, viewport);
+        final backWorld = cam.screenToWorld(screenPt, viewport);
+        expect(backWorld.dx, closeTo(17.4, 0.001));
+        expect(backWorld.dy, closeTo(21.8, 0.001));
+        cam.rotateBy(1, viewport);
+      }
+      expect(cam.rotationStep, equals(0));
     });
   });
 }

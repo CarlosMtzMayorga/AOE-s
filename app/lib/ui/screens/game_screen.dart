@@ -10,6 +10,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 import '../../audio/sound_manager.dart';
 import '../../engine/commands.dart';
@@ -52,6 +53,8 @@ class _GameScreenState extends State<GameScreen>
 
   // Gesture state
   Size _viewportSize = const Size(800, 400);
+  Offset? _lastHoverPos;
+  final FocusNode _keyboardFocus = FocusNode();
   double _animClock = 0.0;
   Duration _lastFrameTime = Duration.zero;
   double _simAccumulator = 0.0;
@@ -95,6 +98,7 @@ class _GameScreenState extends State<GameScreen>
     }
 
     SoundManager.instance.play(SoundCue.horn);
+    SoundManager.instance.playMusic(MusicTrack.battle);
 
     _chatMessages.addAll(widget.transport.chatHistory);
     _chatSub = widget.transport.chatStream.listen((msg) {
@@ -127,10 +131,12 @@ class _GameScreenState extends State<GameScreen>
   @override
   void dispose() {
     _ticker.dispose();
+    _keyboardFocus.dispose();
     _turnSub?.cancel();
     _statusSub?.cancel();
     _chatSub?.cancel();
     _toastTimer?.cancel();
+    SoundManager.instance.playMusic(MusicTrack.menu);
     super.dispose();
   }
 
@@ -196,57 +202,92 @@ class _GameScreenState extends State<GameScreen>
     });
   }
 
+  (int, int) _tileForScreenPos(Offset screenPos, BuildingType type) {
+    final world = _camera.screenToWorld(screenPos, _viewportSize);
+    final spec = kBuildingSpecs[type]!;
+    return (
+      (world.dx - spec.tileSize * 0.5).round(),
+      (world.dy - spec.tileSize * 0.5).round(),
+    );
+  }
+
+  void _enterPlacementMode(BuildingType bt) {
+    final anchor = _lastHoverPos ??
+        Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5);
+    setState(() {
+      _placementMode = bt;
+      _placementTile = _tileForScreenPos(anchor, bt);
+    });
+  }
+
+  void _tryPlaceBuildingAt((int, int) tile) {
+    final mode = _placementMode;
+    if (mode == null) return;
+    final spec = kBuildingSpecs[mode]!;
+    final localId = widget.matchConfig.localPlayerId;
+    if (!_sim.map.canPlaceBuilding(tile.$1, tile.$2, spec.tileSize)) {
+      _showToast('Terreno bloqueado para ${spec.nameEs}');
+      return;
+    }
+    if (!_sim.localPlayer.resources.canAfford(spec.cost)) {
+      _showToast('Recursos insuficientes (${spec.cost.shortLabel()})');
+      return;
+    }
+
+    var builders = _selectedUnitIds
+        .where((id) => _sim.findUnitById(id)?.type == UnitType.villager)
+        .toList();
+    if (builders.isEmpty) {
+      final nearest = _findNearestOwnedVillager(tile.$1 + 0.5, tile.$2 + 0.5);
+      if (nearest != null) builders = [nearest.id];
+    }
+    if (builders.isEmpty) {
+      _showToast('Necesitas un Aldeano para construir');
+      return;
+    }
+
+    _issueCommand(GameCommand(
+      type: CommandType.build,
+      playerId: localId,
+      entityIds: builders,
+      buildingType: mode,
+      targetX: tile.$1.toDouble(),
+      targetY: tile.$2.toDouble(),
+    ));
+
+    if (mode != BuildingType.wall) {
+      setState(() {
+        _placementMode = null;
+        _placementTile = null;
+      });
+    }
+  }
+
+  void _rotateCamera(int deltaSteps) {
+    SoundManager.instance.play(SoundCue.uiClick);
+    setState(() {
+      _camera.rotateBy(deltaSteps, _viewportSize);
+      if (_placementMode != null) {
+        final anchor = _lastHoverPos ??
+            Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5);
+        _placementTile = _tileForScreenPos(anchor, _placementMode!);
+      }
+    });
+  }
+
   // ==================== TOUCH INPUT HANDLING ====================
 
   void _handleTapUp(TapUpDetails details) {
+    SoundManager.instance.ensureMusicPlaying();
     final pos = details.localPosition;
     final world = _camera.screenToWorld(pos, _viewportSize);
     final localId = widget.matchConfig.localPlayerId;
 
     // 1. Building placement mode
     if (_placementMode != null) {
-      final spec = kBuildingSpecs[_placementMode!]!;
-      final tx = (world.dx - spec.tileSize * 0.5).round();
-      final ty = (world.dy - spec.tileSize * 0.5).round();
-      setState(() => _placementTile = (tx, ty));
-      if (!_sim.map.canPlaceBuilding(tx, ty, spec.tileSize)) {
-        _showToast('Terreno bloqueado para ${spec.nameEs}');
-        return;
-      }
-      if (!_sim.localPlayer.resources.canAfford(spec.cost)) {
-        _showToast('Recursos insuficientes (${spec.cost.shortLabel()})');
-        return;
-      }
-
-      // Use selected villagers or pick nearest villager automatically
-      var builders = _selectedUnitIds
-          .where((id) => _sim.findUnitById(id)?.type == UnitType.villager)
-          .toList();
-      if (builders.isEmpty) {
-        final nearest = _findNearestOwnedVillager(tx + 0.5, ty + 0.5);
-        if (nearest != null) builders = [nearest.id];
-      }
-      if (builders.isEmpty) {
-        _showToast('Necesitas un Aldeano para construir');
-        return;
-      }
-
-      _issueCommand(GameCommand(
-        type: CommandType.build,
-        playerId: localId,
-        entityIds: builders,
-        buildingType: _placementMode,
-        targetX: tx.toDouble(),
-        targetY: ty.toDouble(),
-      ));
-
-      // Keep wall mode active for quick wall line building!
-      if (_placementMode != BuildingType.wall) {
-        setState(() {
-          _placementMode = null;
-          _placementTile = null;
-        });
-      }
+      final tile = _tileForScreenPos(pos, _placementMode!);
+      setState(() => _placementTile = tile);
+      _tryPlaceBuildingAt(tile);
       return;
     }
 
@@ -664,7 +705,29 @@ class _GameScreenState extends State<GameScreen>
             u.type != UnitType.villager)
         .length;
 
-    return Scaffold(
+    return Focus(
+      focusNode: _keyboardFocus,
+      autofocus: true,
+      onKeyEvent: (_, event) {
+        if (!_chatOpen && event is KeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.keyQ) {
+            _rotateCamera(-1);
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.keyE) {
+            _rotateCamera(1);
+            return KeyEventResult.handled;
+          } else if (event.logicalKey == LogicalKeyboardKey.escape &&
+              _placementMode != null) {
+            setState(() {
+              _placementMode = null;
+              _placementTile = null;
+            });
+            return KeyEventResult.handled;
+          }
+        }
+        return KeyEventResult.ignored;
+      },
+      child: Scaffold(
       backgroundColor: const Color(0xFF141820),
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -673,7 +736,18 @@ class _GameScreenState extends State<GameScreen>
             children: [
               // 1. Fullscreen Interactive 2.5D Isometric Battlefield
               Positioned.fill(
-                child: Listener(
+                child: MouseRegion(
+                  onHover: (event) {
+                    _lastHoverPos = event.localPosition;
+                    if (_placementMode != null) {
+                      final nextTile =
+                          _tileForScreenPos(event.localPosition, _placementMode!);
+                      if (nextTile != _placementTile) {
+                        setState(() => _placementTile = nextTile);
+                      }
+                    }
+                  },
+                  child: Listener(
                   onPointerDown: (_) => _activePointers++,
                   onPointerUp: (_) =>
                       _activePointers = math.max(0, _activePointers - 1),
@@ -715,6 +789,7 @@ class _GameScreenState extends State<GameScreen>
                     ),
                   ),
                 ),
+                ),
               ),
 
               // 2. Top Resource & Status Bar
@@ -750,68 +825,110 @@ class _GameScreenState extends State<GameScreen>
                   ),
                 ),
 
-              // 3. Building Placement Mode Banner
+              // 3. Building Placement Mode Banner (with confirm button for drag-positioning)
               if (_placementMode != null)
                 Positioned(
                   top: 52,
                   left: 0,
                   right: 0,
                   child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xDD1E1810),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: const Color(0xFFFFD54F),
-                          width: 1.5,
+                    child: Builder(builder: (_) {
+                      final spec = kBuildingSpecs[_placementMode!]!;
+                      final tile = _placementTile;
+                      final canPlaceHere = tile != null &&
+                          _sim.map.canPlaceBuilding(
+                            tile.$1,
+                            tile.$2,
+                            spec.tileSize,
+                          ) &&
+                          _sim.localPlayer.resources.canAfford(spec.cost);
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
                         ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.construction,
-                              color: Color(0xFFFFD54F), size: 18),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Toca el terreno para construir ${kBuildingSpecs[_placementMode!]!.nameEs}',
-                            style: const TextStyle(
-                              color: Color(0xFFFFF8E1),
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
-                            ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xDD1E1810),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: canPlaceHere
+                                ? const Color(0xFF69F0AE)
+                                : const Color(0xFFFF5252),
+                            width: 1.6,
                           ),
-                          const SizedBox(width: 10),
-                          InkWell(
-                            onTap: () => setState(() {
-                              _placementMode = null;
-                              _placementTile = null;
-                            }),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 3,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.construction,
+                              color: canPlaceHere
+                                  ? const Color(0xFF69F0AE)
+                                  : const Color(0xFFFF8A80),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '${spec.nameEs}: mueve el fantasma y toca para construir',
+                              style: const TextStyle(
+                                color: Color(0xFFFFF8E1),
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12.5,
                               ),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFC62828),
-                                borderRadius: BorderRadius.circular(12),
+                            ),
+                            if (canPlaceHere) ...[
+                              const SizedBox(width: 10),
+                              InkWell(
+                                onTap: () => _tryPlaceBuildingAt(tile),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF2E7D32),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Text(
+                                    'Colocar',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                ),
                               ),
-                              child: const Text(
-                                'Listo',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12,
+                            ],
+                            const SizedBox(width: 8),
+                            InkWell(
+                              onTap: () => setState(() {
+                                _placementMode = null;
+                                _placementTile = null;
+                              }),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFC62828),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: const Text(
+                                  'Cancelar',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
+                          ],
+                        ),
+                      );
+                    }),
                   ),
                 ),
 
@@ -908,6 +1025,7 @@ class _GameScreenState extends State<GameScreen>
           );
         },
       ),
+    ),
     );
   }
 
@@ -998,6 +1116,41 @@ class _GameScreenState extends State<GameScreen>
                 ),
               ),
               const SizedBox(width: 10),
+              // Camera Rotate Left / Compass / Rotate Right
+              InkWell(
+                onTap: () => _rotateCamera(-1),
+                child: const Tooltip(
+                  message: 'Girar cámara izquierda (Q)',
+                  child: Icon(
+                    Icons.rotate_left,
+                    color: Color(0xFFFFE082),
+                    size: 20,
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: Text(
+                  _camera.compassLabel,
+                  style: const TextStyle(
+                    color: Color(0xFFC8A054),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w900,
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: () => _rotateCamera(1),
+                child: const Tooltip(
+                  message: 'Girar cámara derecha (E)',
+                  child: Icon(
+                    Icons.rotate_right,
+                    color: Color(0xFFFFE082),
+                    size: 20,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
               InkWell(
                 onTap: () {
                   SoundManager.instance.play(SoundCue.uiClick);
@@ -1044,11 +1197,28 @@ class _GameScreenState extends State<GameScreen>
               ),
               const SizedBox(width: 10),
               InkWell(
-                onTap: () {
-                  setState(() {
-                    SoundManager.instance.enabled =
-                        !SoundManager.instance.enabled;
-                  });
+                onTap: () async {
+                  await SoundManager.instance.toggleMusic();
+                  if (mounted) setState(() {});
+                },
+                child: Tooltip(
+                  message: 'Música de fondo',
+                  child: Icon(
+                    SoundManager.instance.musicEnabled
+                        ? Icons.music_note
+                        : Icons.music_off,
+                    color: SoundManager.instance.musicEnabled
+                        ? const Color(0xFFFFE082)
+                        : const Color(0xFF7D705C),
+                    size: 19,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              InkWell(
+                onTap: () async {
+                  await SoundManager.instance.toggleAllAudio();
+                  if (mounted) setState(() {});
                 },
                 child: Icon(
                   SoundManager.instance.enabled
@@ -1158,10 +1328,14 @@ class _GameScreenState extends State<GameScreen>
             highlighted: isActive,
             onTap: () {
               SoundManager.instance.play(SoundCue.uiClick);
-              setState(() {
-                _placementMode = isActive ? null : bt;
-                _placementTile = null;
-              });
+              if (isActive) {
+                setState(() {
+                  _placementMode = null;
+                  _placementTile = null;
+                });
+              } else {
+                _enterPlacementMode(bt);
+              }
             },
           );
         }).toList(),

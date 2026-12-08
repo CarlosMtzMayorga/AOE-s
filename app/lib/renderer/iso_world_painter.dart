@@ -1,4 +1,6 @@
 /// High-detail 2.5D isometric painterly renderer inspired by Age of Empires & Age of Mythology.
+/// Supports 4-angle camera rotation, translucent 2.5D green/red ghost building previews,
+/// and occluded allied-unit visibility indicators.
 library;
 
 import 'dart:math' as math;
@@ -31,9 +33,38 @@ class IsoWorldPainter extends CustomPainter {
     required this.animClock,
   });
 
+  /// Orders the 4 isometric diamond corners of a world rectangle into screen (top, right, bottom, left)
+  /// so 3D walls & roofs render accurately from ALL 4 camera rotation angles.
+  ({Offset top, Offset right, Offset bottom, Offset left, Offset center})
+      _diamondCorners(
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+    Size size,
+  ) {
+    final pts = [
+      camera.worldToScreen(x0, y0, size),
+      camera.worldToScreen(x1, y0, size),
+      camera.worldToScreen(x1, y1, size),
+      camera.worldToScreen(x0, y1, size),
+    ];
+    Offset top = pts[0];
+    Offset bottom = pts[0];
+    Offset left = pts[0];
+    Offset right = pts[0];
+    for (final p in pts) {
+      if (p.dy < top.dy) top = p;
+      if (p.dy > bottom.dy) bottom = p;
+      if (p.dx < left.dx) left = p;
+      if (p.dx > right.dx) right = p;
+    }
+    final center = Offset((left.dx + right.dx) * 0.5, (top.dy + bottom.dy) * 0.5);
+    return (top: top, right: right, bottom: bottom, left: left, center: center);
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
-    // Rich dark Mediterranean night-stone background outside map bounds
     canvas.drawRect(
       Offset.zero & size,
       Paint()..color = const Color(0xFF141820),
@@ -45,7 +76,7 @@ class IsoWorldPainter extends CustomPainter {
     // 1. Isometric textured terrain layer
     _drawTerrain(canvas, size, bounds, fog);
 
-    // 2. Gather depth-sorted 2.5D drawables (resources, buildings, units)
+    // 2. Gather depth-sorted 2.5D drawables (using rotated camera depth!)
     final drawables = <_DrawableItem>[];
 
     for (final r in sim.resources) {
@@ -59,7 +90,7 @@ class IsoWorldPainter extends CustomPainter {
       final f = sim.fogStateAt(sim.localTeam, r.tileX, r.tileY);
       if (f == 0) continue;
       drawables.add(_DrawableItem(
-        depth: r.x + r.y,
+        depth: camera.depthOf(r.x, r.y),
         draw: (c) => _drawResource(c, size, r, dimmed: f == 1),
       ));
     }
@@ -76,7 +107,7 @@ class IsoWorldPainter extends CustomPainter {
       final f = sim.fogStateAt(sim.localTeam, b.tileX, b.tileY);
       if (!isAlly && f == 0) continue;
       drawables.add(_DrawableItem(
-        depth: b.centerX + b.centerY + b.tileSize * 0.25,
+        depth: camera.depthOf(b.centerX, b.centerY) + b.tileSize * 0.2,
         draw: (c) => _drawBuilding(
           c,
           size,
@@ -98,7 +129,7 @@ class IsoWorldPainter extends CustomPainter {
       final isAlly = !sim.areEnemies(sim.config.localPlayerId, u.playerId);
       if (!isAlly && !sim.isVisibleToTeam(sim.localTeam, u.x, u.y)) continue;
       drawables.add(_DrawableItem(
-        depth: u.x + u.y + 0.15,
+        depth: camera.depthOf(u.x, u.y) + 0.15,
         draw: (c) => _drawUnit(
           c,
           size,
@@ -113,13 +144,16 @@ class IsoWorldPainter extends CustomPainter {
       item.draw(canvas);
     }
 
+    // 2b. Subtle X-ray halo for allied units behind tall buildings/trees so you never lose a villager!
+    _drawOccludedAllyHints(canvas, size, bounds);
+
     // 3. Projectiles (arrows & fire arrows)
     _drawProjectiles(canvas, size);
 
     // 4. Visual effects (tap order ripples, sparks, shockwaves, floating +resource text)
     _drawEffects(canvas, size);
 
-    // 5. Building placement ghost preview
+    // 5. Full 2.5D translucent Green/Red Ghost Building Placement Preview!
     if (placementMode != null && placementTile != null) {
       _drawPlacementPreview(canvas, size, placementMode!, placementTile!);
     }
@@ -173,26 +207,27 @@ class IsoWorldPainter extends CustomPainter {
 
         final terrain = sim.map.terrain[idx];
         final elev = sim.map.elevation[idx];
-
-        final top = camera.worldToScreen(tx.toDouble(), ty.toDouble(), size);
-        final right = camera.worldToScreen(tx + 1.0, ty.toDouble(), size);
-        final bottom = camera.worldToScreen(tx + 1.0, ty + 1.0, size);
-        final left = camera.worldToScreen(tx.toDouble(), ty + 1.0, size);
+        final d = _diamondCorners(
+          tx.toDouble(),
+          ty.toDouble(),
+          tx + 1.0,
+          ty + 1.0,
+          size,
+        );
 
         final path = Path()
-          ..moveTo(top.dx, top.dy)
-          ..lineTo(right.dx + 0.6, right.dy)
-          ..lineTo(bottom.dx, bottom.dy + 0.6)
-          ..lineTo(left.dx - 0.6, left.dy)
+          ..moveTo(d.top.dx, d.top.dy)
+          ..lineTo(d.right.dx + 0.6, d.right.dy)
+          ..lineTo(d.bottom.dx, d.bottom.dy + 0.6)
+          ..lineTo(d.left.dx - 0.6, d.left.dy)
           ..close();
 
         fill.color = _terrainTileColor(terrain, elev, tx, ty);
         canvas.drawPath(path, fill);
 
-        final cx = (top.dx + bottom.dx) * 0.5;
-        final cy = (top.dy + bottom.dy) * 0.5;
+        final cx = d.center.dx;
+        final cy = d.center.dy;
 
-        // Animated water shimmer waves
         if (terrain == TerrainType.water || terrain == TerrainType.shallowWater) {
           final wavePhase = math.sin(animClock * 2.4 + tx * 0.7 + ty * 0.5);
           if (wavePhase > 0.25) {
@@ -207,25 +242,23 @@ class IsoWorldPainter extends CustomPainter {
             );
           }
         } else if (terrain == TerrainType.cliff) {
-          // Layered sunlit 3D cliff boulder face
           final rockPath = Path()
-            ..moveTo(left.dx, left.dy)
-            ..lineTo(top.dx, top.dy - 14 * z)
-            ..lineTo(right.dx, right.dy - 10 * z)
-            ..lineTo(bottom.dx, bottom.dy)
+            ..moveTo(d.left.dx, d.left.dy)
+            ..lineTo(d.top.dx, d.top.dy - 14 * z)
+            ..lineTo(d.right.dx, d.right.dy - 10 * z)
+            ..lineTo(d.bottom.dx, d.bottom.dy)
             ..close();
           detailPaint.color = const Color(0xFF7B7368);
           canvas.drawPath(rockPath, detailPaint);
           final darkFace = Path()
-            ..moveTo(top.dx, top.dy - 14 * z)
-            ..lineTo(right.dx, right.dy - 10 * z)
-            ..lineTo(bottom.dx, bottom.dy)
+            ..moveTo(d.top.dx, d.top.dy - 14 * z)
+            ..lineTo(d.right.dx, d.right.dy - 10 * z)
+            ..lineTo(d.bottom.dx, d.bottom.dy)
             ..lineTo(cx, cy - 3 * z)
             ..close();
           detailPaint.color = const Color(0xFF544E46);
           canvas.drawPath(darkFace, detailPaint);
         } else {
-          // Subtle warm organic ground texture tufts / wildflowers / pebbles
           final decor = sim.map.tileDecor[idx];
           if (decor == 1 && z > 0.65) {
             detailPaint.color = const Color(0x55365F25);
@@ -238,7 +271,6 @@ class IsoWorldPainter extends CustomPainter {
               detailPaint,
             );
           } else if (decor == 2 && z > 0.75) {
-            // Sunlit Mediterranean wildflower dots
             detailPaint.color = const Color(0xCCFFE082);
             canvas.drawCircle(Offset(cx + 4 * z, cy - 1 * z), 1.6 * z, detailPaint);
             detailPaint.color = const Color(0xCCFFFFFF);
@@ -287,7 +319,6 @@ class IsoWorldPainter extends CustomPainter {
     final fullness = (r.remaining / r.maxAmount).clamp(0.35, 1.0);
     final s = z * (0.72 + 0.28 * fullness);
 
-    // Warm elliptical ground shadow
     canvas.drawOval(
       Rect.fromCenter(
         center: Offset(pos.dx + 4 * s, pos.dy + 3 * s),
@@ -299,8 +330,6 @@ class IsoWorldPainter extends CustomPainter {
 
     switch (r.type) {
       case ResourceType.wood:
-        // Mediterranean Oak / Cypress Tree
-        // Trunk
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromCenter(
@@ -312,7 +341,6 @@ class IsoWorldPainter extends CustomPainter {
           ),
           Paint()..color = const Color(0xFF5D3E26),
         );
-        // Layered sunlit foliage canopy
         final darkLeaf = r.variant == 0
             ? const Color(0xFF224F26)
             : const Color(0xFF2B5C28);
@@ -322,7 +350,6 @@ class IsoWorldPainter extends CustomPainter {
         final sunLeaf = const Color(0xFF6AA844);
 
         if (r.variant == 2) {
-          // Tall Mediterranean Cypress silhouette
           final p1 = Path()
             ..moveTo(pos.dx, pos.dy - 44 * s)
             ..quadraticBezierTo(pos.dx + 12 * s, pos.dy - 20 * s, pos.dx + 8 * s, pos.dy - 10 * s)
@@ -338,7 +365,6 @@ class IsoWorldPainter extends CustomPainter {
             Paint()..color = midLeaf,
           );
         } else {
-          // Full leafy oak crown with directional golden sunlight on top-left
           canvas.drawCircle(
             Offset(pos.dx + 5 * s, pos.dy - 20 * s),
             12.5 * s,
@@ -362,7 +388,6 @@ class IsoWorldPainter extends CustomPainter {
         }
 
       case ResourceType.food:
-        // Lush berry bush with bright crimson/amber fruit clusters
         canvas.drawOval(
           Rect.fromCenter(
             center: Offset(pos.dx, pos.dy - 5 * s),
@@ -401,7 +426,6 @@ class IsoWorldPainter extends CustomPainter {
         }
 
       case ResourceType.gold:
-        // Faceted golden ore boulder with shimmering metallic veins
         final rock = Path()
           ..moveTo(pos.dx - 15 * s, pos.dy + 2 * s)
           ..lineTo(pos.dx - 10 * s, pos.dy - 14 * s)
@@ -412,7 +436,6 @@ class IsoWorldPainter extends CustomPainter {
           ..close();
         canvas.drawPath(rock, Paint()..color = const Color(0xFF7B6E5B));
 
-        // Shadow right facet
         final rightFacet = Path()
           ..moveTo(pos.dx + 2 * s, pos.dy - 19 * s)
           ..lineTo(pos.dx + 14 * s, pos.dy - 9 * s)
@@ -421,7 +444,6 @@ class IsoWorldPainter extends CustomPainter {
           ..close();
         canvas.drawPath(rightFacet, Paint()..color = const Color(0xFF564B3E));
 
-        // Gleaming gold ore veins
         final shimmer = 0.75 + 0.25 * math.sin(animClock * 3.5 + r.id);
         final goldPaint = Paint()
           ..color = Color.lerp(
@@ -476,24 +498,18 @@ class IsoWorldPainter extends CustomPainter {
     final teamAccent = Color(palette.accentArgb);
     final z = camera.zoom;
 
-    // Footprint diamond corners
-    final top = camera.worldToScreen(b.tileX.toDouble(), b.tileY.toDouble(), size);
-    final right = camera.worldToScreen(
-      (b.tileX + b.tileSize).toDouble(),
-      b.tileY.toDouble(),
-      size,
-    );
-    final bottom = camera.worldToScreen(
-      (b.tileX + b.tileSize).toDouble(),
-      (b.tileY + b.tileSize).toDouble(),
-      size,
-    );
-    final left = camera.worldToScreen(
+    final d = _diamondCorners(
       b.tileX.toDouble(),
+      b.tileY.toDouble(),
+      (b.tileX + b.tileSize).toDouble(),
       (b.tileY + b.tileSize).toDouble(),
       size,
     );
-    final center = Offset((top.dx + bottom.dx) * 0.5, (top.dy + bottom.dy) * 0.5);
+    final top = d.top;
+    final right = d.right;
+    final bottom = d.bottom;
+    final left = d.left;
+    final center = d.center;
 
     final basePath = Path()
       ..moveTo(top.dx, top.dy)
@@ -502,7 +518,6 @@ class IsoWorldPainter extends CustomPainter {
       ..lineTo(left.dx, left.dy)
       ..close();
 
-    // Ground stone courtyard / shadow pad
     canvas.drawPath(
       basePath.shift(Offset(4 * z, 4 * z)),
       Paint()..color = const Color(0x550E110C),
@@ -517,19 +532,10 @@ class IsoWorldPainter extends CustomPainter {
     );
 
     final hFactor = b.isComplete ? 1.0 : (0.25 + 0.75 * b.buildProgress);
-    final wallH = switch (b.type) {
-      BuildingType.townCenter => 42.0,
-      BuildingType.tower => 56.0,
-      BuildingType.barracks => 34.0,
-      BuildingType.archeryRange => 28.0,
-      BuildingType.blacksmith => 26.0,
-      BuildingType.house => 24.0,
-      BuildingType.wall => 22.0,
-    } * z * hFactor;
+    final wallH = _buildingWallHeight(b.type) * z * hFactor;
 
-    // Draw isometric 3D stone/plaster walls
     final leftWallColor = switch (b.type) {
-      BuildingType.townCenter => const Color(0xFFE7DFCF), // sunlit marble
+      BuildingType.townCenter => const Color(0xFFE7DFCF),
       BuildingType.tower || BuildingType.wall => const Color(0xFFB5AA98),
       BuildingType.barracks => const Color(0xFFC8B9A0),
       BuildingType.blacksmith => const Color(0xFF9E9284),
@@ -537,7 +543,6 @@ class IsoWorldPainter extends CustomPainter {
     };
     final rightWallColor = _adjustBrightness(leftWallColor, -0.18);
 
-    // Inset structure slightly inside courtyard (except walls!)
     final inset = b.type == BuildingType.wall ? 0.08 : 0.14;
     Offset lerpPt(Offset a, Offset target, double t) =>
         Offset(a.dx + (target.dx - a.dx) * t, a.dy + (target.dy - a.dy) * t);
@@ -547,7 +552,6 @@ class IsoWorldPainter extends CustomPainter {
     final iBottom = lerpPt(bottom, center, inset);
     final iLeft = lerpPt(left, center, inset);
 
-    // Left (sunlit) wall face
     final leftFace = Path()
       ..moveTo(iLeft.dx, iLeft.dy)
       ..lineTo(iBottom.dx, iBottom.dy)
@@ -556,7 +560,6 @@ class IsoWorldPainter extends CustomPainter {
       ..close();
     canvas.drawPath(leftFace, Paint()..color = leftWallColor);
 
-    // Right (shaded) wall face
     final rightFace = Path()
       ..moveTo(iBottom.dx, iBottom.dy)
       ..lineTo(iRight.dx, iRight.dy)
@@ -565,7 +568,6 @@ class IsoWorldPainter extends CustomPainter {
       ..close();
     canvas.drawPath(rightFace, Paint()..color = rightWallColor);
 
-    // Architectural masonry lines & arched doorway
     final trimPaint = Paint()
       ..color = const Color(0x553B2E22)
       ..style = PaintingStyle.stroke
@@ -573,7 +575,6 @@ class IsoWorldPainter extends CustomPainter {
     canvas.drawPath(leftFace, trimPaint);
     canvas.drawPath(rightFace, trimPaint);
 
-    // Roofs & Unique Age of Empires / AoM Silhouettes
     final roofTop = Offset(iTop.dx, iTop.dy - wallH);
     final roofRight = Offset(iRight.dx, iRight.dy - wallH);
     final roofBottom = Offset(iBottom.dx, iBottom.dy - wallH);
@@ -581,7 +582,6 @@ class IsoWorldPainter extends CustomPainter {
     final roofCenter = Offset(center.dx, center.dy - wallH);
 
     if (b.type == BuildingType.wall) {
-      // Top battlement walkway + automatic connections to adjacent walls!
       final topCap = Path()
         ..moveTo(roofTop.dx, roofTop.dy)
         ..lineTo(roofRight.dx, roofRight.dy)
@@ -589,7 +589,6 @@ class IsoWorldPainter extends CustomPainter {
         ..lineTo(roofLeft.dx, roofLeft.dy)
         ..close();
       canvas.drawPath(topCap, Paint()..color = const Color(0xFFCFC4B2));
-      // Team colored merlon trim
       canvas.drawRect(
         Rect.fromCenter(
           center: Offset(roofCenter.dx, roofCenter.dy - 3 * z),
@@ -598,21 +597,20 @@ class IsoWorldPainter extends CustomPainter {
         ),
         Paint()..color = teamColor,
       );
-      // Connect visually to neighbor walls
       final connPaint = Paint()
         ..color = const Color(0xFFA99D8A)
         ..strokeWidth = 8 * z
         ..strokeCap = StrokeCap.round;
-      for (final d in const [
+      for (final dir in const [
         [1, 0],
         [-1, 0],
         [0, 1],
         [0, -1],
       ]) {
-        if (sim.hasWallAt(b.playerId, b.tileX + d[0], b.tileY + d[1])) {
+        if (sim.hasWallAt(b.playerId, b.tileX + dir[0], b.tileY + dir[1])) {
           final nPos = camera.worldToScreen(
-            b.tileX + d[0] + 0.5,
-            b.tileY + d[1] + 0.5,
+            b.tileX + dir[0] + 0.5,
+            b.tileY + dir[1] + 0.5,
             size,
           );
           canvas.drawLine(
@@ -626,7 +624,6 @@ class IsoWorldPainter extends CustomPainter {
         }
       }
     } else if (b.type == BuildingType.townCenter) {
-      // Grand terracotta hipped roof + golden Mythic dome cupola + marble pillars
       final roofApex = Offset(roofCenter.dx, roofCenter.dy - 24 * z * hFactor);
       _drawPitchedRoof(
         canvas,
@@ -638,7 +635,6 @@ class IsoWorldPainter extends CustomPainter {
         const Color(0xFFB84A32),
         const Color(0xFF8C3320),
       );
-      // Golden dome cupola
       canvas.drawCircle(
         Offset(roofApex.dx, roofApex.dy - 2 * z),
         10 * z * hFactor,
@@ -649,7 +645,6 @@ class IsoWorldPainter extends CustomPainter {
         4 * z * hFactor,
         Paint()..color = const Color(0xFFFFF3B0),
       );
-      // Arched palace entrance
       final doorCenter = Offset(
         (iLeft.dx + iBottom.dx) * 0.5,
         (iLeft.dy + iBottom.dy) * 0.5 - 8 * z,
@@ -664,7 +659,6 @@ class IsoWorldPainter extends CustomPainter {
       );
       _drawBanner(canvas, Offset(roofApex.dx, roofApex.dy - 10 * z), z, teamColor, teamAccent);
     } else if (b.type == BuildingType.tower) {
-      // Battlements + conical terracotta watchtower roof + team pennant
       final roofApex = Offset(roofCenter.dx, roofCenter.dy - 24 * z * hFactor);
       _drawPitchedRoof(
         canvas,
@@ -676,7 +670,6 @@ class IsoWorldPainter extends CustomPainter {
         teamColor,
         _adjustBrightness(teamColor, -0.22),
       );
-      // Arrow slits
       canvas.drawRect(
         Rect.fromCenter(
           center: Offset((iLeft.dx + iBottom.dx) * 0.5, center.dy - wallH * 0.55),
@@ -687,7 +680,6 @@ class IsoWorldPainter extends CustomPainter {
       );
       _drawBanner(canvas, roofApex, z, teamColor, teamAccent);
     } else if (b.type == BuildingType.barracks) {
-      // Fortified barracks roof + team shield emblem + spear rack
       final roofApex = Offset(roofCenter.dx, roofCenter.dy - 16 * z * hFactor);
       _drawPitchedRoof(
         canvas,
@@ -699,7 +691,6 @@ class IsoWorldPainter extends CustomPainter {
         const Color(0xFF7D3C2C),
         const Color(0xFF5A281D),
       );
-      // Bronze war shield on front wall
       final shieldPos = Offset(
         (iLeft.dx + iBottom.dx) * 0.5,
         (iLeft.dy + iBottom.dy) * 0.5 - wallH * 0.45,
@@ -708,7 +699,6 @@ class IsoWorldPainter extends CustomPainter {
       canvas.drawCircle(shieldPos, 4.2 * z, Paint()..color = teamColor);
       _drawBanner(canvas, roofApex, z, teamColor, teamAccent);
     } else if (b.type == BuildingType.archeryRange) {
-      // Timber & striped awning roof + painted bullseye archery target!
       final roofApex = Offset(roofCenter.dx, roofCenter.dy - 14 * z * hFactor);
       _drawPitchedRoof(
         canvas,
@@ -726,7 +716,6 @@ class IsoWorldPainter extends CustomPainter {
       canvas.drawCircle(targetPos, 1.8 * z, Paint()..color = const Color(0xFFFFD54F));
       _drawBanner(canvas, roofApex, z, teamColor, teamAccent);
     } else if (b.type == BuildingType.blacksmith) {
-      // Stone smithy roof + glowing orange furnace chimney & rising smoke!
       final roofApex = Offset(roofCenter.dx, roofCenter.dy - 14 * z * hFactor);
       _drawPitchedRoof(
         canvas,
@@ -738,13 +727,11 @@ class IsoWorldPainter extends CustomPainter {
         const Color(0xFF5D534B),
         const Color(0xFF3E3731),
       );
-      // Chimney
       final chimPos = Offset(roofRight.dx - 6 * z, roofRight.dy - 14 * z);
       canvas.drawRect(
         Rect.fromCenter(center: chimPos, width: 7 * z, height: 14 * z),
         Paint()..color = const Color(0xFF4A423D),
       );
-      // Furnace glow
       final glow = 0.7 + 0.3 * math.sin(animClock * 6.0 + b.id);
       canvas.drawCircle(
         Offset((iLeft.dx + iBottom.dx) * 0.5, (iLeft.dy + iBottom.dy) * 0.5 - 7 * z),
@@ -756,7 +743,6 @@ class IsoWorldPainter extends CustomPainter {
             glow,
           )!,
       );
-      // Rising forge smoke puff
       if (b.isComplete) {
         final puffT = (animClock * 0.6 + b.id * 0.3) % 1.0;
         canvas.drawCircle(
@@ -766,7 +752,6 @@ class IsoWorldPainter extends CustomPainter {
         );
       }
     } else {
-      // Mediterranean Villa House
       final roofApex = Offset(roofCenter.dx, roofCenter.dy - 14 * z * hFactor);
       _drawPitchedRoof(
         canvas,
@@ -778,7 +763,6 @@ class IsoWorldPainter extends CustomPainter {
         const Color(0xFFC25B3E),
         const Color(0xFF94412B),
       );
-      // Team colored awning stripe
       canvas.drawLine(
         Offset(iLeft.dx, iLeft.dy - wallH * 0.75),
         Offset(iBottom.dx, iBottom.dy - wallH * 0.75),
@@ -788,7 +772,6 @@ class IsoWorldPainter extends CustomPainter {
       );
     }
 
-    // Wooden scaffolding & progress bar if under construction
     if (!b.isComplete) {
       final scafPaint = Paint()
         ..color = const Color(0xFF795548)
@@ -809,7 +792,6 @@ class IsoWorldPainter extends CustomPainter {
       );
     }
 
-    // Active training/research progress bar
     if (b.isComplete &&
         b.playerId == sim.config.localPlayerId &&
         (b.trainQueue.isNotEmpty || b.activeResearch != null)) {
@@ -825,7 +807,6 @@ class IsoWorldPainter extends CustomPainter {
       );
     }
 
-    // HP bar if damaged or selected
     if (selected || b.hp < b.maxHp) {
       _drawHealthBar(
         canvas,
@@ -840,6 +821,24 @@ class IsoWorldPainter extends CustomPainter {
       canvas.drawPath(basePath, Paint()..color = const Color(0x550D121C));
     }
   }
+
+  static double _buildingWallHeight(BuildingType type) => switch (type) {
+        BuildingType.townCenter => 42.0,
+        BuildingType.tower => 56.0,
+        BuildingType.barracks => 34.0,
+        BuildingType.archeryRange => 28.0,
+        BuildingType.blacksmith => 26.0,
+        BuildingType.house => 24.0,
+        BuildingType.wall => 22.0,
+      };
+
+  static double _buildingRoofHeight(BuildingType type) => switch (type) {
+        BuildingType.townCenter => 24.0,
+        BuildingType.tower => 24.0,
+        BuildingType.barracks => 16.0,
+        BuildingType.wall => 0.0,
+        _ => 14.0,
+      };
 
   void _drawPitchedRoof(
     Canvas canvas,
@@ -896,6 +895,81 @@ class IsoWorldPainter extends CustomPainter {
     );
   }
 
+  // ==================== OCCLUDED ALLIED UNIT HINTS ====================
+
+  /// Draws a subtle translucent X-ray ring for any allied unit standing behind a taller
+  /// building or tree so players can ALWAYS see and tap trapped villagers even before rotating!
+  void _drawOccludedAllyHints(
+    Canvas canvas,
+    Size size,
+    ({int minX, int maxX, int minY, int maxY}) bounds,
+  ) {
+    final localId = sim.config.localPlayerId;
+    final z = camera.zoom;
+    for (final u in sim.units) {
+      if (u.playerId != localId || !u.isAlive) continue;
+      if (u.x < bounds.minX - 1 ||
+          u.x > bounds.maxX + 1 ||
+          u.y < bounds.minY - 1 ||
+          u.y > bounds.maxY + 1) {
+        continue;
+      }
+      final uDepth = camera.depthOf(u.x, u.y);
+      final uScreen = camera.worldToScreen(u.x, u.y, size);
+      bool occluded = false;
+
+      for (final b in sim.buildings) {
+        if (!b.isAlive) continue;
+        final bDepth = camera.depthOf(b.centerX, b.centerY) + b.tileSize * 0.2;
+        if (bDepth <= uDepth) continue;
+        final bScreen = camera.worldToScreen(b.centerX, b.centerY, size);
+        final rad = (b.tileSize * 20 + 18) * z;
+        if ((uScreen.dx - bScreen.dx).abs() < rad &&
+            uScreen.dy <= bScreen.dy + 8 * z &&
+            uScreen.dy >= bScreen.dy - (_buildingWallHeight(b.type) + 28) * z) {
+          occluded = true;
+          break;
+        }
+      }
+
+      if (!occluded) {
+        for (final r in sim.resources) {
+          if (r.isDepleted || r.type != ResourceType.wood) continue;
+          final rDepth = camera.depthOf(r.x, r.y);
+          if (rDepth <= uDepth) continue;
+          final rScreen = camera.worldToScreen(r.x, r.y, size);
+          if ((uScreen.dx - rScreen.dx).abs() < 16 * z &&
+              uScreen.dy <= rScreen.dy + 4 * z &&
+              uScreen.dy >= rScreen.dy - 36 * z) {
+            occluded = true;
+            break;
+          }
+        }
+      }
+
+      if (occluded) {
+        final selected = selectedUnitIds.contains(u.id);
+        final haloColor =
+            selected ? const Color(0xDD69F0AE) : const Color(0xBBFFD54F);
+        canvas.drawCircle(
+          Offset(uScreen.dx, uScreen.dy - 12 * z),
+          9 * z,
+          Paint()
+            ..color = haloColor.withValues(alpha: 0.28)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawCircle(
+          Offset(uScreen.dx, uScreen.dy - 12 * z),
+          9 * z,
+          Paint()
+            ..color = haloColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.8,
+        );
+      }
+    }
+  }
+
   // ==================== UNITS ====================
 
   void _drawUnit(
@@ -916,7 +990,6 @@ class IsoWorldPainter extends CustomPainter {
     final isCav = u.type == UnitType.cavalry;
     final scale = isMythic ? 1.38 * z : (isCav ? 1.15 * z : 1.0 * z);
 
-    // Dying tilt/fade
     double alpha = 1.0;
     double fallOffset = 0.0;
     if (u.animState == UnitAnimState.dying) {
@@ -924,7 +997,6 @@ class IsoWorldPainter extends CustomPainter {
       fallOffset = (1.0 - alpha) * 8 * z;
     }
 
-    // Ground drop shadow
     canvas.drawOval(
       Rect.fromCenter(
         center: Offset(pos.dx, pos.dy + 2 * z),
@@ -934,7 +1006,6 @@ class IsoWorldPainter extends CustomPainter {
       Paint()..color = Color.fromARGB((95 * alpha).round(), 12, 14, 10),
     );
 
-    // Mythic golden AoM ground aura ring!
     if (isMythic && u.isAlive) {
       final pulse = 0.75 + 0.25 * math.sin(animClock * 4.5 + u.id);
       canvas.drawOval(
@@ -950,7 +1021,6 @@ class IsoWorldPainter extends CustomPainter {
       );
     }
 
-    // Selection ring (glowing emerald/gold)
     if (selected) {
       canvas.drawOval(
         Rect.fromCenter(
@@ -965,7 +1035,6 @@ class IsoWorldPainter extends CustomPainter {
       );
     }
 
-    // Walk/action animation offsets
     final walkBob = u.animState == UnitAnimState.move
         ? (math.sin(u.animTime * 12.0).abs() * -3.5 * scale)
         : 0.0;
@@ -986,7 +1055,6 @@ class IsoWorldPainter extends CustomPainter {
       _drawHumanoidUnit(canvas, u, bodyBase, scale, dir, teamColor, teamAccent, actionSwing, alpha);
     }
 
-    // Health bar when selected or damaged
     if (u.isAlive && (selected || u.hp < u.maxHp)) {
       _drawHealthBar(
         canvas,
@@ -1011,7 +1079,6 @@ class IsoWorldPainter extends CustomPainter {
   ) {
     Color a(Color c) => c.withValues(alpha: alpha);
 
-    // Legs
     final legSpread = u.animState == UnitAnimState.move
         ? math.sin(u.animTime * 12.0) * 3.0 * s
         : 0.0;
@@ -1030,7 +1097,6 @@ class IsoWorldPainter extends CustomPainter {
       legPaint,
     );
 
-    // Tunic / Torso
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
@@ -1043,7 +1109,6 @@ class IsoWorldPainter extends CustomPainter {
       Paint()..color = a(teamColor),
     );
 
-    // Head
     canvas.drawCircle(
       Offset(base.dx, base.dy - 19 * s),
       4.2 * s,
@@ -1051,7 +1116,6 @@ class IsoWorldPainter extends CustomPainter {
     );
 
     if (u.type == UnitType.villager) {
-      // Sun hat / straw brim
       canvas.drawOval(
         Rect.fromCenter(
           center: Offset(base.dx, base.dy - 21.5 * s),
@@ -1060,7 +1124,6 @@ class IsoWorldPainter extends CustomPainter {
         ),
         Paint()..color = a(const Color(0xFFD7B377)),
       );
-      // Tool (axe/hammer)
       canvas.drawLine(
         Offset(base.dx + dir * 3 * s, base.dy - 12 * s),
         Offset(base.dx + dir * (9 + swing * 3) * s, base.dy - (16 - swing * 5) * s),
@@ -1068,7 +1131,6 @@ class IsoWorldPainter extends CustomPainter {
           ..color = a(const Color(0xFF6D4C41))
           ..strokeWidth = 2.0 * s,
       );
-      // Visible carried resource bundle!
       if (u.carryingAmount > 0 && u.carryingType != null) {
         final bundleColor = switch (u.carryingType!) {
           ResourceType.wood => const Color(0xFF795548),
@@ -1082,7 +1144,6 @@ class IsoWorldPainter extends CustomPainter {
         );
       }
     } else if (u.type == UnitType.infantry) {
-      // Bronze Corinthian helmet + team plume!
       canvas.drawArc(
         Rect.fromCenter(
           center: Offset(base.dx, base.dy - 19.5 * s),
@@ -1102,7 +1163,6 @@ class IsoWorldPainter extends CustomPainter {
         ),
         Paint()..color = a(teamAccent),
       );
-      // Round bronze Hoplite shield
       canvas.drawCircle(
         Offset(base.dx - dir * 5.2 * s, base.dy - 11.5 * s),
         5.4 * s,
@@ -1113,7 +1173,6 @@ class IsoWorldPainter extends CustomPainter {
         3.4 * s,
         Paint()..color = a(teamColor),
       );
-      // Thrusting spear
       final thrust = swing * 4.5 * s;
       canvas.drawLine(
         Offset(base.dx + dir * 2 * s, base.dy - 11 * s),
@@ -1123,7 +1182,6 @@ class IsoWorldPainter extends CustomPainter {
           ..strokeWidth = 2.0 * s,
       );
     } else if (u.type == UnitType.archer) {
-      // Hooded cloak
       canvas.drawArc(
         Rect.fromCenter(
           center: Offset(base.dx, base.dy - 19.5 * s),
@@ -1135,7 +1193,6 @@ class IsoWorldPainter extends CustomPainter {
         true,
         Paint()..color = a(_adjustBrightness(teamColor, -0.15)),
       );
-      // Curved wooden bow
       final bowCenter = Offset(base.dx + dir * 6.5 * s, base.dy - 13 * s);
       canvas.drawArc(
         Rect.fromCenter(center: bowCenter, width: 7 * s, height: 13 * s),
@@ -1162,7 +1219,6 @@ class IsoWorldPainter extends CustomPainter {
   ) {
     Color a(Color c) => c.withValues(alpha: alpha);
 
-    // Horse body
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
@@ -1174,7 +1230,6 @@ class IsoWorldPainter extends CustomPainter {
       ),
       Paint()..color = a(const Color(0xFF8D5524)),
     );
-    // Horse neck & head
     canvas.drawLine(
       Offset(base.dx + dir * 7 * s, base.dy - 11 * s),
       Offset(base.dx + dir * 11 * s, base.dy - 17 * s),
@@ -1183,7 +1238,6 @@ class IsoWorldPainter extends CustomPainter {
         ..strokeWidth = 4.2 * s
         ..strokeCap = StrokeCap.round,
     );
-    // Horse legs
     final legPaint = Paint()
       ..color = a(const Color(0xFF5D3415))
       ..strokeWidth = 2.2 * s;
@@ -1197,7 +1251,6 @@ class IsoWorldPainter extends CustomPainter {
       Offset(base.dx + 7 * s, base.dy),
       legPaint,
     );
-    // Rider armored torso + cape
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
@@ -1209,13 +1262,11 @@ class IsoWorldPainter extends CustomPainter {
       ),
       Paint()..color = a(teamColor),
     );
-    // Helmeted head
     canvas.drawCircle(
       Offset(base.dx - dir * 1 * s, base.dy - 23.5 * s),
       3.8 * s,
       Paint()..color = a(const Color(0xFFD9D9D9)),
     );
-    // Long cavalry lance with team pennant
     canvas.drawLine(
       Offset(base.dx - dir * 3 * s, base.dy - 16 * s),
       Offset(base.dx + dir * (17 + swing * 4) * s, base.dy - 22 * s),
@@ -1242,7 +1293,6 @@ class IsoWorldPainter extends CustomPainter {
   ) {
     Color a(Color c) => c.withValues(alpha: alpha);
 
-    // Muscular legs
     final legPaint = Paint()
       ..color = a(const Color(0xFF5C3A21))
       ..strokeWidth = 3.8 * s
@@ -1257,8 +1307,6 @@ class IsoWorldPainter extends CustomPainter {
       Offset(base.dx + 4.5 * s, base.dy),
       legPaint,
     );
-
-    // Broad Minotaur bronze-armored torso + team loincloth
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromCenter(
@@ -1270,7 +1318,6 @@ class IsoWorldPainter extends CustomPainter {
       ),
       Paint()..color = a(const Color(0xFF6E4325)),
     );
-    // Team war shoulder pauldrons
     canvas.drawCircle(
       Offset(base.dx - 6 * s, base.dy - 18 * s),
       4.2 * s,
@@ -1281,8 +1328,6 @@ class IsoWorldPainter extends CustomPainter {
       4.2 * s,
       Paint()..color = a(teamColor),
     );
-
-    // Bull head + gleaming ivory curved horns
     canvas.drawCircle(
       Offset(base.dx, base.dy - 22.5 * s),
       5.2 * s,
@@ -1304,8 +1349,6 @@ class IsoWorldPainter extends CustomPainter {
       false,
       hornPaint,
     );
-
-    // Massive golden-edged double-headed battle axe
     final axeEnd = Offset(
       base.dx + dir * (13 + swing * 4) * s,
       base.dy - (20 - swing * 8) * s,
@@ -1329,13 +1372,12 @@ class IsoWorldPainter extends CustomPainter {
     );
   }
 
-  // ==================== PROJECTILES, VFX, FOG & PREVIEW ====================
+  // ==================== PROJECTILES, VFX, FOG & 3D GHOST PREVIEW ====================
 
   void _drawProjectiles(Canvas canvas, Size size) {
     final z = camera.zoom;
     for (final p in sim.projectiles) {
       final pos = camera.worldToScreen(p.x, p.y, size);
-      // Parabolic flight arc height
       final arcH = math.sin(p.progress.clamp(0.0, 1.0) * math.pi) * 24 * z;
       final tip = Offset(pos.dx, pos.dy - arcH);
 
@@ -1418,6 +1460,7 @@ class IsoWorldPainter extends CustomPainter {
     }
   }
 
+  /// Renders a vivid 2.5D translucent Green/Red Ghost Building preview + per-tile validity grid!
   void _drawPlacementPreview(
     Canvas canvas,
     Size size,
@@ -1425,44 +1468,181 @@ class IsoWorldPainter extends CustomPainter {
     (int, int) tile,
   ) {
     final spec = kBuildingSpecs[type]!;
-    final valid = sim.map.canPlaceBuilding(tile.$1, tile.$2, spec.tileSize) &&
-        sim.localPlayer.resources.canAfford(spec.cost);
+    final canAfford = sim.localPlayer.resources.canAfford(spec.cost);
+    final terrainOk = sim.map.canPlaceBuilding(tile.$1, tile.$2, spec.tileSize);
+    final allValid = terrainOk && canAfford;
+    final z = camera.zoom;
 
-    final top = camera.worldToScreen(tile.$1.toDouble(), tile.$2.toDouble(), size);
-    final right = camera.worldToScreen(
-      (tile.$1 + spec.tileSize).toDouble(),
-      tile.$2.toDouble(),
-      size,
-    );
-    final bottom = camera.worldToScreen(
-      (tile.$1 + spec.tileSize).toDouble(),
-      (tile.$2 + spec.tileSize).toDouble(),
-      size,
-    );
-    final left = camera.worldToScreen(
+    // 1. Draw each individual footprint tile (green = free, red = blocked)
+    for (int dy = 0; dy < spec.tileSize; dy++) {
+      for (int dx = 0; dx < spec.tileSize; dx++) {
+        final tx = tile.$1 + dx;
+        final ty = tile.$2 + dy;
+        final cellValid = sim.map.canPlaceBuilding(tx, ty, 1) && canAfford;
+        final td = _diamondCorners(
+          tx.toDouble(),
+          ty.toDouble(),
+          tx + 1.0,
+          ty + 1.0,
+          size,
+        );
+        final cellPath = Path()
+          ..moveTo(td.top.dx, td.top.dy)
+          ..lineTo(td.right.dx, td.right.dy)
+          ..lineTo(td.bottom.dx, td.bottom.dy)
+          ..lineTo(td.left.dx, td.left.dy)
+          ..close();
+        canvas.drawPath(
+          cellPath,
+          Paint()
+            ..color = cellValid
+                ? const Color(0x702ECC71)
+                : const Color(0x88E74C3C),
+        );
+        canvas.drawPath(
+          cellPath,
+          Paint()
+            ..color = cellValid
+                ? const Color(0xCC69F0AE)
+                : const Color(0xEEFF5252)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.4,
+        );
+      }
+    }
+
+    // 2. Draw full translucent 2.5D ghost building volume (walls + pitched roof + dome/flag)
+    final d = _diamondCorners(
       tile.$1.toDouble(),
+      tile.$2.toDouble(),
+      (tile.$1 + spec.tileSize).toDouble(),
       (tile.$2 + spec.tileSize).toDouble(),
       size,
     );
 
-    final path = Path()
-      ..moveTo(top.dx, top.dy)
-      ..lineTo(right.dx, right.dy)
-      ..lineTo(bottom.dx, bottom.dy)
-      ..lineTo(left.dx, left.dy)
+    final pulse = 0.85 + 0.15 * math.sin(animClock * 6.0);
+    final wallH = _buildingWallHeight(type) * z;
+    final roofH = _buildingRoofHeight(type) * z;
+    final inset = type == BuildingType.wall ? 0.08 : 0.14;
+    Offset lerpPt(Offset a, Offset target, double t) =>
+        Offset(a.dx + (target.dx - a.dx) * t, a.dy + (target.dy - a.dy) * t);
+
+    final iTop = lerpPt(d.top, d.center, inset);
+    final iRight = lerpPt(d.right, d.center, inset);
+    final iBottom = lerpPt(d.bottom, d.center, inset);
+    final iLeft = lerpPt(d.left, d.center, inset);
+
+    final ghostPrimary = allValid
+        ? Color.fromARGB((150 * pulse).round(), 76, 220, 128)
+        : Color.fromARGB((160 * pulse).round(), 239, 83, 80);
+    final ghostDark = allValid
+        ? Color.fromARGB((150 * pulse).round(), 38, 166, 91)
+        : Color.fromARGB((160 * pulse).round(), 183, 28, 28);
+    final ghostRoof = allValid
+        ? Color.fromARGB((175 * pulse).round(), 115, 245, 165)
+        : Color.fromARGB((175 * pulse).round(), 255, 118, 117);
+    final outlineColor =
+        allValid ? const Color(0xFF69F0AE) : const Color(0xFFFF5252);
+
+    final leftFace = Path()
+      ..moveTo(iLeft.dx, iLeft.dy)
+      ..lineTo(iBottom.dx, iBottom.dy)
+      ..lineTo(iBottom.dx, iBottom.dy - wallH)
+      ..lineTo(iLeft.dx, iLeft.dy - wallH)
+      ..close();
+    final rightFace = Path()
+      ..moveTo(iBottom.dx, iBottom.dy)
+      ..lineTo(iRight.dx, iRight.dy)
+      ..lineTo(iRight.dx, iRight.dy - wallH)
+      ..lineTo(iBottom.dx, iBottom.dy - wallH)
       ..close();
 
+    canvas.drawPath(leftFace, Paint()..color = ghostPrimary);
+    canvas.drawPath(rightFace, Paint()..color = ghostDark);
+
+    final roofTop = Offset(iTop.dx, iTop.dy - wallH);
+    final roofRight = Offset(iRight.dx, iRight.dy - wallH);
+    final roofBottom = Offset(iBottom.dx, iBottom.dy - wallH);
+    final roofLeft = Offset(iLeft.dx, iLeft.dy - wallH);
+    final roofCenter = Offset(d.center.dx, d.center.dy - wallH);
+
+    if (roofH > 0) {
+      final apex = Offset(roofCenter.dx, roofCenter.dy - roofH);
+      _drawPitchedRoof(
+        canvas,
+        roofTop,
+        roofRight,
+        roofBottom,
+        roofLeft,
+        apex,
+        ghostRoof,
+        ghostPrimary,
+      );
+      if (type == BuildingType.townCenter) {
+        canvas.drawCircle(
+          Offset(apex.dx, apex.dy - 2 * z),
+          9 * z,
+          Paint()..color = ghostRoof,
+        );
+      }
+    } else {
+      final cap = Path()
+        ..moveTo(roofTop.dx, roofTop.dy)
+        ..lineTo(roofRight.dx, roofRight.dy)
+        ..lineTo(roofBottom.dx, roofBottom.dy)
+        ..lineTo(roofLeft.dx, roofLeft.dy)
+        ..close();
+      canvas.drawPath(cap, Paint()..color = ghostRoof);
+    }
+
+    // Crisp outer footprint border
+    final outer = Path()
+      ..moveTo(d.top.dx, d.top.dy)
+      ..lineTo(d.right.dx, d.right.dy)
+      ..lineTo(d.bottom.dx, d.bottom.dy)
+      ..lineTo(d.left.dx, d.left.dy)
+      ..close();
     canvas.drawPath(
-      path,
-      Paint()..color = valid ? const Color(0x664CAF50) : const Color(0x77F44336),
-    );
-    canvas.drawPath(
-      path,
+      outer,
       Paint()
-        ..color = valid ? const Color(0xFF69F0AE) : const Color(0xFFFF5252)
+        ..color = outlineColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.6,
     );
+
+    // Floating status badge above ghost
+    final statusText = allValid
+        ? '${spec.nameEs} ✓'
+        : (!canAfford ? 'Recursos insuficientes' : 'Terreno bloqueado');
+    final tp = TextPainter(
+      text: TextSpan(
+        text: statusText,
+        style: TextStyle(
+          color: allValid ? const Color(0xFFB9F6CA) : const Color(0xFFFFCDD2),
+          fontSize: 11.5,
+          fontWeight: FontWeight.w900,
+          shadows: const [Shadow(color: Colors.black, blurRadius: 5)],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final labelPos = Offset(
+      d.center.dx - tp.width * 0.5,
+      d.center.dy - wallH - roofH - 22 * z,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(
+          labelPos.dx - 7,
+          labelPos.dy - 3,
+          tp.width + 14,
+          tp.height + 6,
+        ),
+        const Radius.circular(8),
+      ),
+      Paint()..color = const Color(0xCC12100C),
+    );
+    tp.paint(canvas, labelPos);
   }
 
   void _drawFogOverlay(
@@ -1476,15 +1656,18 @@ class IsoWorldPainter extends CustomPainter {
       for (int tx = bounds.minX; tx <= bounds.maxX; tx++) {
         final f = fog[sim.map.index(tx, ty)];
         if (f != 1) continue;
-        final top = camera.worldToScreen(tx.toDouble(), ty.toDouble(), size);
-        final right = camera.worldToScreen(tx + 1.0, ty.toDouble(), size);
-        final bottom = camera.worldToScreen(tx + 1.0, ty + 1.0, size);
-        final left = camera.worldToScreen(tx.toDouble(), ty + 1.0, size);
+        final d = _diamondCorners(
+          tx.toDouble(),
+          ty.toDouble(),
+          tx + 1.0,
+          ty + 1.0,
+          size,
+        );
         final path = Path()
-          ..moveTo(top.dx, top.dy)
-          ..lineTo(right.dx + 0.6, right.dy)
-          ..lineTo(bottom.dx, bottom.dy + 0.6)
-          ..lineTo(left.dx - 0.6, left.dy)
+          ..moveTo(d.top.dx, d.top.dy)
+          ..lineTo(d.right.dx + 0.6, d.right.dy)
+          ..lineTo(d.bottom.dx, d.bottom.dy + 0.6)
+          ..lineTo(d.left.dx - 0.6, d.left.dy)
           ..close();
         canvas.drawPath(path, dimPaint);
       }

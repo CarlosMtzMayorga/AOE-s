@@ -33,6 +33,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     SoundManager.instance.init();
+    SoundManager.instance.playMusic(MusicTrack.menu);
     _loadPrefs();
   }
 
@@ -416,11 +417,26 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       const Spacer(),
                       IconButton(
-                        onPressed: () {
-                          setState(() {
-                            SoundManager.instance.enabled =
-                                !SoundManager.instance.enabled;
-                          });
+                        onPressed: () async {
+                          await SoundManager.instance.toggleMusic();
+                          if (mounted) setState(() {});
+                        },
+                        style: IconButton.styleFrom(
+                          backgroundColor: const Color(0xCC211810),
+                          side: const BorderSide(color: Color(0x99C8A054)),
+                        ),
+                        icon: Icon(
+                          SoundManager.instance.musicEnabled
+                              ? Icons.music_note
+                              : Icons.music_off,
+                          color: const Color(0xFFFFE082),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        onPressed: () async {
+                          await SoundManager.instance.toggleAllAudio();
+                          if (mounted) setState(() {});
                         },
                         style: IconButton.styleFrom(
                           backgroundColor: const Color(0xCC211810),
