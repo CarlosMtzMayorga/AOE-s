@@ -38,6 +38,20 @@ class GameTextures {
   ui.Image? mythicSheet;
   ui.Image? cavalrySprite;
 
+  // Pre-rendered 3D isometric world sprites (buildings, trees, berry bushes, gold outcrops)
+  ui.Image? tcArchaic;
+  ui.Image? tcCastle;
+  ui.Image? houseSprite;
+  ui.Image? houseUpgSprite;
+  ui.Image? barracksSprite;
+  ui.Image? archerySprite;
+  ui.Image? blacksmithSprite;
+  ui.Image? towerWoodSprite;
+  ui.Image? towerStoneSprite;
+  final List<ui.Image?> treeSprites = <ui.Image?>[null, null, null, null];
+  ui.Image? bushSprite;
+  ui.Image? goldRockSprite;
+
   Future<void> ensureLoaded() {
     if (_loaded) return Future.value();
     _loadingFuture ??= _bakeAll();
@@ -46,18 +60,19 @@ class GameTextures {
 
   Future<void> _bakeAll() async {
     try {
+      // Natural warm olive-meadow grass palette tuned to match our photorealistic 3D sprites
       grass = await _bakeGrass(
-        baseA: const Color(0xFF6B9847),
-        baseB: const Color(0xFF5D893D),
-        bladeLight: const Color(0xFF8AB85C),
-        bladeDark: const Color(0xFF476F2C),
+        baseA: const Color(0xFF6F8442),
+        baseB: const Color(0xFF607438),
+        bladeLight: const Color(0xFF889C52),
+        bladeDark: const Color(0xFF475A28),
         seed: 101,
       );
       grassLush = await _bakeGrass(
-        baseA: const Color(0xFF528038),
-        baseB: const Color(0xFF456F2E),
-        bladeLight: const Color(0xFF6FA04B),
-        bladeDark: const Color(0xFF2F5420),
+        baseA: const Color(0xFF546D33),
+        baseB: const Color(0xFF465E29),
+        bladeLight: const Color(0xFF6D8743),
+        bladeDark: const Color(0xFF33471E),
         seed: 202,
       );
       dirt = await _bakeDirt(seed: 303);
@@ -77,6 +92,23 @@ class GameTextures {
       archerSheet = await _loadAssetImage('assets/images/units/archer_sheet.png');
       mythicSheet = await _loadAssetImage('assets/images/units/mythic_sheet.png');
       cavalrySprite = await _loadAssetImage('assets/images/units/cavalry.png');
+
+      // Load 3D-rendered isometric world sprites (buildings + resources)
+      tcArchaic = await _loadAssetImage('assets/images/world/tc_archaic.png');
+      tcCastle = await _loadAssetImage('assets/images/world/tc_castle.png');
+      houseSprite = await _loadAssetImage('assets/images/world/house.png');
+      houseUpgSprite = await _loadAssetImage('assets/images/world/house_upg.png');
+      barracksSprite = await _loadAssetImage('assets/images/world/barracks.png');
+      archerySprite = await _loadAssetImage('assets/images/world/archery.png');
+      blacksmithSprite = await _loadAssetImage('assets/images/world/blacksmith.png');
+      towerWoodSprite = await _loadAssetImage('assets/images/world/tower_wood.png');
+      towerStoneSprite = await _loadAssetImage('assets/images/world/tower_stone.png');
+      treeSprites[0] = await _loadAssetImage('assets/images/world/tree_0.png');
+      treeSprites[1] = await _loadAssetImage('assets/images/world/tree_1.png');
+      treeSprites[2] = await _loadAssetImage('assets/images/world/tree_2.png');
+      treeSprites[3] = await _loadAssetImage('assets/images/world/tree_3.png');
+      bushSprite = await _loadAssetImage('assets/images/world/bush.png');
+      goldRockSprite = await _loadAssetImage('assets/images/world/gold_rock.png');
 
       _loaded = true;
     } catch (_) {

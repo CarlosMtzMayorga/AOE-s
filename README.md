@@ -163,6 +163,9 @@ npm test
 
 ## Créditos de Audio y Arte 3D
 - **Sprites 3D isométricos animados (8 direcciones, Blender 3D — Aldeano, Hoplita, Arquero, Minotauro):** *"Isometric Hero"* y *"Minotaur"* por **Clint Bellanger** (proyecto Flare) — [OpenGameArt.org](https://opengameart.org/content/isometric-hero-and-heroine), licencia **CC-BY-SA 3.0**.
+- **Edificios y árboles 3D isométricos (Blender 3D):** *"Isometric Medieval Buildings"* y *"Isometric Trees"* por **rubberduck** (y árboles CC0 de RedFrost / EugeneKiver / yughues) y pack de edificios medievales RTS **CC0** — [OpenGameArt.org](https://opengameart.org/content/isometric-trees-0).
+- **Arbustos 3D:** *"Bushes"* por **varkalandar** — [OpenGameArt.org](https://opengameart.org/users/varkalandar), licencia **CC-BY 3.0**.
+- **Rocas 3D (vetas de oro):** *"Large Rocks"* por **davidbv** — [OpenGameArt.org](https://opengameart.org/content/large-rocks), licencia **CC-BY 3.0**.
 - **Música épica del menú:** *"Blackmoor Tides (Epic Pirate Battle Theme)"* por **Matthew Pablo** — [OpenGameArt.org](https://opengameart.org/content/blackmoor-tides-epic-pirate-battle-theme), licencia **CC-BY 3.0**.
 - **Música tranquila de partida:** *"Woodland Fantasy"* por **Matthew Pablo** — [OpenGameArt.org](https://opengameart.org/content/woodland-fantasy), licencia **CC-BY 3.0**.
 - **Efectos de sonido (`.wav`):** generados proceduralmente por `scripts/generate_sfx.js`.

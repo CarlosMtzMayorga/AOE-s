@@ -24,4 +24,5 @@ flutter:
   assets:
     - assets/images/
     - assets/images/units/
+    - assets/images/world/
     - assets/audio/
