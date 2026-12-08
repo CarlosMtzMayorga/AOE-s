@@ -106,9 +106,21 @@ class IsoCamera {
     centerOnWorld(focus.dx, focus.dy);
   }
 
-  /// Queues a smooth orbit nudge (e.g. +30° or -30°), interpolated every frame.
+  /// Queues a smooth orbit nudge (e.g. +90° or -90°), interpolated every frame.
   void nudgeOrbit(double deltaRadians) {
     targetYaw += deltaRadians;
+  }
+
+  /// Smoothly rotates to the next exact 90° cardinal isometric view (0°, 90°, 180°, 270°).
+  void stepCardinal90(int dir) {
+    const step = math.pi * 0.5;
+    targetYaw = (targetYaw / step).round() * step + dir * step;
+  }
+
+  /// Gently settles [targetYaw] onto the nearest 90° cardinal isometric view after free-orbit drag.
+  void snapTargetToCardinal90() {
+    const step = math.pi * 0.5;
+    targetYaw = (yaw / step).round() * step;
   }
 
   /// Smoothly resets camera back to classic North (0°).

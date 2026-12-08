@@ -283,7 +283,7 @@ class _GameScreenState extends State<GameScreen>
   void _nudgeOrbitCamera(int dir) {
     SoundManager.instance.play(SoundCue.uiClick);
     setState(() {
-      _camera.nudgeOrbit(dir * math.pi / 6); // smooth 30° animated orbit
+      _camera.stepCardinal90(dir); // crisp 90° smooth orbit aligned with 3D building views
     });
   }
 
@@ -548,6 +548,7 @@ class _GameScreenState extends State<GameScreen>
 
   void _handleScaleEnd(ScaleEndDetails details) {
     _lastFocalPoint = null;
+    _camera.snapTargetToCardinal90();
   }
 
   UnitEntity? _hitTestUnit(Offset screenPos) {
@@ -808,10 +809,16 @@ class _GameScreenState extends State<GameScreen>
                   },
                   onPointerUp: (_) {
                     _activePointers = math.max(0, _activePointers - 1);
+                    if (_lastRightDragX != null) {
+                      _camera.snapTargetToCardinal90();
+                    }
                     _lastRightDragX = null;
                   },
                   onPointerCancel: (_) {
                     _activePointers = math.max(0, _activePointers - 1);
+                    if (_lastRightDragX != null) {
+                      _camera.snapTargetToCardinal90();
+                    }
                     _lastRightDragX = null;
                   },
                   onPointerSignal: (event) {
@@ -1239,14 +1246,16 @@ class _GameScreenState extends State<GameScreen>
                 ),
               ),
               const SizedBox(width: 10),
-              // Smooth Continuous 360° Orbit Controls (tap = smooth 30°, hold = free spin, tap compass = North!)
+              // Crisp 90° 3D Orbit Controls (tap = smooth 90° angle, hold = free orbit with 90° settle, tap compass = North!)
               GestureDetector(
                 onTap: () => _nudgeOrbitCamera(-1),
-                onTapDown: (_) => _orbitSpinDir = -1,
-                onTapUp: (_) => _orbitSpinDir = 0,
-                onTapCancel: () => _orbitSpinDir = 0,
+                onLongPressStart: (_) => _orbitSpinDir = -1,
+                onLongPressEnd: (_) {
+                  _orbitSpinDir = 0;
+                  _camera.snapTargetToCardinal90();
+                },
                 child: const Tooltip(
-                  message: 'Mantén o toca para girar suave izquierda (Q)',
+                  message: 'Girar cámara 90° izquierda (Q)',
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 2),
                     child: Icon(
@@ -1277,11 +1286,13 @@ class _GameScreenState extends State<GameScreen>
               ),
               GestureDetector(
                 onTap: () => _nudgeOrbitCamera(1),
-                onTapDown: (_) => _orbitSpinDir = 1,
-                onTapUp: (_) => _orbitSpinDir = 0,
-                onTapCancel: () => _orbitSpinDir = 0,
+                onLongPressStart: (_) => _orbitSpinDir = 1,
+                onLongPressEnd: (_) {
+                  _orbitSpinDir = 0;
+                  _camera.snapTargetToCardinal90();
+                },
                 child: const Tooltip(
-                  message: 'Mantén o toca para girar suave derecha (E)',
+                  message: 'Girar cámara 90° derecha (E)',
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 2),
                     child: Icon(

@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $scratch = "C:\Users\Carlos Martinez\.gemini\antigravity\brain\94faa9cb-8d4e-45b7-a908-65074148d217\scratch\env3d"
 $outDir = Join-Path $PSScriptRoot "..\app\assets\images\world"
@@ -250,11 +250,44 @@ public static class WorldSpritePrep {
 
 Write-Host "Preparing 3D world sprites into $outDir ..."
 
-# Buildings
-[WorldSpritePrep]::CropAndSave("$scratch\buildings\building_2\128x64_shaded\building2_128x64_00.png", "$outDir\tc_archaic.png", 272, 2)
+# Buildings (4 true 90° isometric rotation angles [q=0:SE, q=1:SW, q=2:NW, q=3:NE] for Town Centers & Houses!)
+# Archaic Town Center (building_2: 01=SE, 00=SW, 03=NW, 02=NE)
+$tcArchaicMap = @('01', '00', '03', '02')
+for ($q = 0; $q -lt 4; $q++) {
+    $idx = $tcArchaicMap[$q]
+    [WorldSpritePrep]::CropAndSave("$scratch\buildings\building_2\128x64_shaded\building2_128x64_$idx.png", "$outDir\tc_archaic_$q.png", 268, 2)
+}
+
+# Classical Town Center Manor with Keep & Stone Steps (bp3/building_2: 02=SE, 01=SW, 00=NW, 03=NE)
+$tcClassicalMap = @('02', '01', '00', '03')
+for ($q = 0; $q -lt 4; $q++) {
+    $idx = $tcClassicalMap[$q]
+    [WorldSpritePrep]::CropAndSave("$scratch\bp3\files\building_2\128x64_shaded\b2_128x64_shaded_$idx.png", "$outDir\tc_classical_$q.png", 280, 2)
+}
+
+# Mythic Town Center Stone Castle
 [WorldSpritePrep]::CropAndSave("$scratch\rts\castle.png", "$outDir\tc_castle.png", 290, 2)
-[WorldSpritePrep]::CropAndSave("$scratch\rts\house.png", "$outDir\house.png", 190, 2)
-[WorldSpritePrep]::CropAndSave("$scratch\rts\house_upg.png", "$outDir\house_upg.png", 190, 2)
+
+# Archaic Houses (building_1: 00=SE, 03=SW, 02=NW, 01=NE)
+$houseMap = @('00', '03', '02', '01')
+for ($q = 0; $q -lt 4; $q++) {
+    $idx = $houseMap[$q]
+    [WorldSpritePrep]::CropAndSave("$scratch\buildings\building_1\128x64_shaded\building1_128x64_$idx.png", "$outDir\house_$q.png", 210, 2)
+}
+
+# Classical/Mythic Upgraded 2-Story Houses (bp3/building_1: 00=SE, 03=SW, 02=NW, 01=NE)
+$houseUpgMap = @('00', '03', '02', '01')
+for ($q = 0; $q -lt 4; $q++) {
+    $idx = $houseUpgMap[$q]
+    [WorldSpritePrep]::CropAndSave("$scratch\bp3\files\building_1\128x64_shaded\b1_128x64_shaded_$idx.png", "$outDir\house_upg_$q.png", 220, 2)
+}
+
+# Remove legacy single-angle tc_archaic / house files so assets stay clean
+foreach ($old in @('tc_archaic.png', 'house.png', 'house_upg.png')) {
+    $oldPath = Join-Path $outDir $old
+    if (Test-Path $oldPath) { Remove-Item $oldPath -Force }
+}
+
 [WorldSpritePrep]::CropAndSave("$scratch\rts\barracks.png", "$outDir\barracks.png", 264, 2)
 [WorldSpritePrep]::CropAndSave("$scratch\rts\archery.png", "$outDir\archery.png", 264, 2)
 [WorldSpritePrep]::CropAndSave("$scratch\rts\blacksmith.png", "$outDir\blacksmith.png", 256, 2)

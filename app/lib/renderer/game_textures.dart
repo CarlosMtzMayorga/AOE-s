@@ -38,11 +38,12 @@ class GameTextures {
   ui.Image? mythicSheet;
   ui.Image? cavalrySprite;
 
-  // Pre-rendered 3D isometric world sprites (buildings, trees, berry bushes, gold outcrops)
-  ui.Image? tcArchaic;
+  // Pre-rendered 3D isometric world sprites (4-angle Town Centers & Houses + buildings + nature)
+  final List<ui.Image?> tcArchaicAngles = <ui.Image?>[null, null, null, null];
+  final List<ui.Image?> tcClassicalAngles = <ui.Image?>[null, null, null, null];
   ui.Image? tcCastle;
-  ui.Image? houseSprite;
-  ui.Image? houseUpgSprite;
+  final List<ui.Image?> houseAngles = <ui.Image?>[null, null, null, null];
+  final List<ui.Image?> houseUpgAngles = <ui.Image?>[null, null, null, null];
   ui.Image? barracksSprite;
   ui.Image? archerySprite;
   ui.Image? blacksmithSprite;
@@ -93,11 +94,14 @@ class GameTextures {
       mythicSheet = await _loadAssetImage('assets/images/units/mythic_sheet.png');
       cavalrySprite = await _loadAssetImage('assets/images/units/cavalry.png');
 
-      // Load 3D-rendered isometric world sprites (buildings + resources)
-      tcArchaic = await _loadAssetImage('assets/images/world/tc_archaic.png');
+      // Load 4-angle 3D Town Centers & Houses + single-angle buildings + nature
+      for (int q = 0; q < 4; q++) {
+        tcArchaicAngles[q] = await _loadAssetImage('assets/images/world/tc_archaic_$q.png');
+        tcClassicalAngles[q] = await _loadAssetImage('assets/images/world/tc_classical_$q.png');
+        houseAngles[q] = await _loadAssetImage('assets/images/world/house_$q.png');
+        houseUpgAngles[q] = await _loadAssetImage('assets/images/world/house_upg_$q.png');
+      }
       tcCastle = await _loadAssetImage('assets/images/world/tc_castle.png');
-      houseSprite = await _loadAssetImage('assets/images/world/house.png');
-      houseUpgSprite = await _loadAssetImage('assets/images/world/house_upg.png');
       barracksSprite = await _loadAssetImage('assets/images/world/barracks.png');
       archerySprite = await _loadAssetImage('assets/images/world/archery.png');
       blacksmithSprite = await _loadAssetImage('assets/images/world/blacksmith.png');

@@ -361,6 +361,7 @@ class IsoWorldPainter extends CustomPainter {
         final treeImg = tex.treeSprites[treeIdx];
         if (treeImg != null) {
           // 3D Blender trees already contain soft baked directional cast shadows!
+          // Add gentle organic wind sway anchored at the trunk base so forests feel alive.
           final aspect = treeImg.width / treeImg.height;
           final targetH = 88.0 * s;
           final targetW = targetH * aspect;
@@ -377,16 +378,17 @@ class IsoWorldPainter extends CustomPainter {
             treeImg.width.toDouble(),
             treeImg.height.toDouble(),
           );
+          final windSkew =
+              math.sin(animClock * 1.45 + r.x * 0.45 + r.y * 0.35) * 0.032;
+          canvas.save();
+          canvas.translate(pos.dx, bottomY);
+          canvas.skew(windSkew, 0);
           if (r.id.isOdd) {
-            canvas.save();
-            canvas.translate(pos.dx, 0);
             canvas.scale(-1, 1);
-            canvas.translate(-pos.dx, 0);
-            canvas.drawImageRect(treeImg, src, dst, spritePaint);
-            canvas.restore();
-          } else {
-            canvas.drawImageRect(treeImg, src, dst, spritePaint);
           }
+          canvas.translate(-pos.dx, -bottomY);
+          canvas.drawImageRect(treeImg, src, dst, spritePaint);
+          canvas.restore();
           return;
         }
 
@@ -563,36 +565,105 @@ class IsoWorldPainter extends CustomPainter {
 
   // ==================== 3D SPRITE & TEXTURED BUILDINGS ====================
 
-  ui.Image? _buildingSpriteFor(
+  /// Current 90° camera quadrant (0=N/SE-front, 1=E/SW-front, 2=S/NW-front, 3=W/NE-front).
+  int get _cameraQuadrant {
+    const twoPi = math.pi * 2;
+    final norm = ((camera.yaw % twoPi) + twoPi) % twoPi;
+    return (norm / (math.pi * 0.5)).round() & 3;
+  }
+
+  ({ui.Image? img, bool flipX}) _buildingSpriteFor(
     BuildingType type,
     AgeLevel age,
     int towerLevel,
     GameTextures tex,
+    int viewQuad,
   ) {
+    final mirrorAlt = viewQuad == 1 || viewQuad == 2;
     return switch (type) {
-      BuildingType.townCenter =>
-        age == AgeLevel.archaic ? tex.tcArchaic : tex.tcCastle,
-      BuildingType.house =>
-        age == AgeLevel.archaic ? tex.houseSprite : tex.houseUpgSprite,
-      BuildingType.barracks => tex.barracksSprite,
-      BuildingType.archeryRange => tex.archerySprite,
-      BuildingType.blacksmith => tex.blacksmithSprite,
-      BuildingType.tower =>
-        towerLevel >= 1 ? tex.towerStoneSprite : tex.towerWoodSprite,
-      BuildingType.wall => null,
+      BuildingType.townCenter => switch (age) {
+          AgeLevel.archaic => (img: tex.tcArchaicAngles[viewQuad], flipX: false),
+          AgeLevel.classical => (img: tex.tcClassicalAngles[viewQuad], flipX: false),
+          AgeLevel.mythic => (img: tex.tcCastle, flipX: mirrorAlt),
+        },
+      BuildingType.house => age == AgeLevel.archaic
+          ? (img: tex.houseAngles[viewQuad], flipX: false)
+          : (img: tex.houseUpgAngles[viewQuad], flipX: false),
+      BuildingType.barracks => (img: tex.barracksSprite, flipX: mirrorAlt),
+      BuildingType.archeryRange => (img: tex.archerySprite, flipX: mirrorAlt),
+      BuildingType.blacksmith => (img: tex.blacksmithSprite, flipX: mirrorAlt),
+      BuildingType.tower => (
+          img: towerLevel >= 1 ? tex.towerStoneSprite : tex.towerWoodSprite,
+          flipX: mirrorAlt,
+        ),
+      BuildingType.wall => (img: null, flipX: false),
     };
   }
 
   double _buildingSpriteWidthScale(BuildingType type, AgeLevel age) {
     return switch (type) {
-      BuildingType.townCenter => age == AgeLevel.archaic ? 0.90 : 1.04,
-      BuildingType.house => 0.88,
+      BuildingType.townCenter => switch (age) {
+          AgeLevel.archaic => 0.94,
+          AgeLevel.classical => 1.00,
+          AgeLevel.mythic => 1.06,
+        },
+      BuildingType.house => age == AgeLevel.archaic ? 0.88 : 0.92,
       BuildingType.barracks => 1.02,
       BuildingType.archeryRange => 1.02,
       BuildingType.blacksmith => 0.96,
       BuildingType.tower => 0.72,
       BuildingType.wall => 1.0,
     };
+  }
+
+  void _drawChimneySmoke(
+    Canvas canvas,
+    Offset origin,
+    double z,
+    int seed, {
+    required bool active,
+    int puffs = 3,
+  }) {
+    final speed = active ? 0.58 : 0.34;
+    for (int i = 0; i < puffs; i++) {
+      final t = (animClock * speed + seed * 0.23 + i / puffs) % 1.0;
+      final driftX = t * 14.0 * z + math.sin(animClock * 1.8 + i * 2.1 + seed) * 3.0 * z;
+      final riseY = -t * (active ? 32.0 : 22.0) * z;
+      final radius = (2.8 + t * (active ? 6.2 : 4.4)) * z;
+      final maxAlpha = active ? 135 : 80;
+      final alpha = ((1.0 - t) * math.min(1.0, t * 4.5) * maxAlpha).round().clamp(0, 255);
+      final tint = active ? 230 : 210;
+      canvas.drawCircle(
+        Offset(origin.dx + driftX, origin.dy + riseY),
+        radius,
+        Paint()..color = Color.fromARGB(alpha, tint, tint - 6, tint - 16),
+      );
+    }
+  }
+
+  void _drawWorkingSparks(
+    Canvas canvas,
+    Offset origin,
+    double z,
+    int seed, {
+    required Color sparkColor,
+    int count = 5,
+    double spreadX = 16.0,
+    double height = 28.0,
+  }) {
+    for (int i = 0; i < count; i++) {
+      final t = (animClock * 1.15 + seed * 0.37 + i / count) % 1.0;
+      final angle = (i * 2.39996) + seed;
+      final dx = math.cos(angle) * spreadX * (0.4 + 0.6 * t) * z;
+      final dy = -t * height * z;
+      final alpha = ((1.0 - t) * 235).round().clamp(0, 255);
+      final r = (1.9 * (1.0 - t * 0.5)) * z;
+      canvas.drawCircle(
+        Offset(origin.dx + dx, origin.dy + dy),
+        r,
+        Paint()..color = sparkColor.withAlpha(alpha),
+      );
+    }
   }
 
   void _drawBuilding(
@@ -631,7 +702,9 @@ class IsoWorldPainter extends CustomPainter {
       ..close();
 
     final towerLv = b.type == BuildingType.tower ? owner.towerLevel : 0;
-    final buildingImg = _buildingSpriteFor(b.type, owner.age, towerLv, tex);
+    final viewQuad = _cameraQuadrant;
+    final spritePick = _buildingSpriteFor(b.type, owner.age, towerLv, tex, viewQuad);
+    final buildingImg = spritePick.img;
 
     // ===== PHOTOREALISTIC 3D ISOMETRIC BUILDING SPRITE PATH =====
     if (buildingImg != null) {
@@ -656,6 +729,10 @@ class IsoWorldPainter extends CustomPainter {
         buildingImg.height.toDouble(),
       );
 
+      final isTraining = b.isComplete && b.trainQueue.isNotEmpty;
+      final isResearching = b.isComplete && b.activeResearch != null;
+      final isWorking = isTraining || isResearching;
+
       // Grounding courtyard shadow & subtle team-colored footprint rim
       canvas.drawPath(
         basePath.shift(Offset(4 * z, 4 * z)),
@@ -674,17 +751,32 @@ class IsoWorldPainter extends CustomPainter {
           Paint()..color = const Color(0x28382F22),
         );
       }
+
+      // Warm glowing hearth/courtyard aura when actively training units or researching!
+      if (isWorking && !dimmed) {
+        final workPulse = 0.55 + 0.45 * math.sin(animClock * 5.2 + b.id);
+        final auraColor = isResearching
+            ? const Color(0xFFFFD54F)
+            : const Color(0xFFFFB74D);
+        canvas.drawPath(
+          basePath,
+          Paint()..color = auraColor.withValues(alpha: 0.14 + 0.12 * workPulse),
+        );
+      }
+
       canvas.drawPath(
         basePath,
         Paint()
           ..color = selected
               ? const Color(0xFF69F0AE)
-              : teamColor.withValues(alpha: 0.42)
+              : (isWorking && !dimmed
+                  ? const Color(0xBBFFD54F)
+                  : teamColor.withValues(alpha: 0.44))
           ..style = PaintingStyle.stroke
-          ..strokeWidth = selected ? 2.8 : 1.4,
+          ..strokeWidth = selected ? 2.8 : (isWorking ? 1.9 : 1.4),
       );
 
-      // Paint 3D building sprite (with construction clip-rise while building!)
+      // Paint 3D building sprite (with construction clip-rise, 4-angle orientation & working breathing!)
       final imgPaint = Paint()..filterQuality = FilterQuality.medium;
       if (dimmed) {
         imgPaint.colorFilter = const ColorFilter.mode(
@@ -700,12 +792,35 @@ class IsoWorldPainter extends CustomPainter {
         );
       }
 
+      // Subtle animated working squash-and-stretch while producing villagers/soldiers or researching!
+      double workScaleX = 1.0;
+      double workScaleY = 1.0;
+      if (isWorking && !dimmed) {
+        final beat = math.sin(animClock * 6.8 + b.id * 0.9);
+        workScaleY = 1.0 + 0.017 * beat;
+        workScaleX = 1.0 - 0.010 * beat;
+      }
+
+      void paintBuildingImg() {
+        canvas.save();
+        canvas.translate(center.dx, spriteBottom);
+        canvas.scale(
+          (spritePick.flipX ? -1.0 : 1.0) * workScaleX,
+          workScaleY,
+        );
+        canvas.translate(-center.dx, -spriteBottom);
+        canvas.drawImageRect(buildingImg, src, dst, imgPaint);
+        canvas.restore();
+      }
+
       if (!b.isComplete) {
         final rise = (0.20 + 0.80 * b.buildProgress).clamp(0.20, 1.0);
         final visibleTop = dst.bottom - drawH * rise;
         canvas.save();
-        canvas.clipRect(Rect.fromLTRB(dst.left - 4, visibleTop, dst.right + 4, dst.bottom + 4));
-        canvas.drawImageRect(buildingImg, src, dst, imgPaint);
+        canvas.clipRect(
+          Rect.fromLTRB(dst.left - 4, visibleTop, dst.right + 4, dst.bottom + 4),
+        );
+        paintBuildingImg();
         canvas.restore();
 
         // Timber construction scaffolding poles & crossbars around footprint
@@ -725,13 +840,26 @@ class IsoWorldPainter extends CustomPainter {
           Offset(c[2].dx, c[2].dy - scafH * 0.6),
           scafPaint..strokeWidth = 1.4 * z,
         );
+        // Active building dust/hammer sparks
+        if (!dimmed) {
+          _drawWorkingSparks(
+            canvas,
+            Offset(center.dx, visibleTop + 8 * z),
+            z,
+            b.id,
+            sparkColor: const Color(0xFFFFE082),
+            count: 3,
+            spreadX: drawW * 0.25,
+            height: 16.0,
+          );
+        }
       } else {
-        canvas.drawImageRect(buildingImg, src, dst, imgPaint);
+        paintBuildingImg();
       }
 
-      // Team-colored fluttering pennant banner & Age III / Blacksmith / Tower 3D accents!
+      // ===== LIVING BUILDING ANIMATIONS, SMOKE, LANTERN GLOW & BANNERS =====
       final topAnchor = Offset(center.dx, dst.top + drawH * 0.10);
-      if (b.isComplete) {
+      if (b.isComplete && !dimmed) {
         if (b.type == BuildingType.tower && towerLv >= 2) {
           _drawFlameBrazier(
             canvas,
@@ -747,6 +875,7 @@ class IsoWorldPainter extends CustomPainter {
             teamAccent,
           );
         } else if (b.type == BuildingType.townCenter) {
+          // Animated waving faction banner at the crown of the Town Center
           _drawBanner(
             canvas,
             Offset(center.dx, dst.top + 4 * z),
@@ -754,6 +883,76 @@ class IsoWorldPainter extends CustomPainter {
             teamColor,
             teamAccent,
           );
+
+          // Living chimney smoke rising from Town Center (boosted when training villagers!)
+          final chimOffsetX = switch (viewQuad) {
+            0 => drawW * 0.18,
+            1 => drawW * 0.24,
+            2 => -drawW * 0.08,
+            _ => -drawW * 0.24,
+          };
+          _drawChimneySmoke(
+            canvas,
+            Offset(center.dx + chimOffsetX, dst.top + drawH * 0.20),
+            z,
+            b.id,
+            active: isWorking,
+            puffs: isWorking ? 4 : 2,
+          );
+
+          // Warm doorway/courtyard lantern glow + rising golden craft sparks when training Villagers!
+          if (isWorking) {
+            final doorGlow = 0.65 + 0.35 * math.sin(animClock * 7.0 + b.id);
+            final doorPos = Offset(
+              center.dx + (viewQuad == 1 ? -drawW * 0.14 : drawW * 0.10),
+              footBottom - drawH * 0.22,
+            );
+            canvas.drawCircle(
+              doorPos,
+              (16.0 * doorGlow) * z,
+              Paint()
+                ..color = const Color(0x55FFB300)
+                ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
+            );
+            _drawWorkingSparks(
+              canvas,
+              doorPos,
+              z,
+              b.id,
+              sparkColor: isResearching
+                  ? const Color(0xFFFFF176)
+                  : const Color(0xFFFFD54F),
+              count: isResearching ? 7 : 5,
+              spreadX: drawW * 0.24,
+              height: drawH * 0.55,
+            );
+          }
+
+          // Shimmering golden Age-Advance Pillar of Light while researching next Age!
+          if (isResearching) {
+            final beamPulse = 0.6 + 0.4 * math.sin(animClock * 4.5);
+            final beamRect = Rect.fromLTRB(
+              center.dx - drawW * 0.26,
+              dst.top - 48 * z,
+              center.dx + drawW * 0.26,
+              footBottom - 8 * z,
+            );
+            canvas.drawRect(
+              beamRect,
+              Paint()
+                ..shader = ui.Gradient.linear(
+                  Offset(center.dx, beamRect.bottom),
+                  Offset(center.dx, beamRect.top),
+                  [
+                    Color.fromARGB((95 * beamPulse).round(), 255, 224, 102),
+                    Color.fromARGB((35 * beamPulse).round(), 255, 245, 157),
+                    const Color(0x00FFF59D),
+                  ],
+                  const [0.0, 0.55, 1.0],
+                ),
+            );
+          }
+
           if (owner.age == AgeLevel.mythic) {
             // Blazing golden Mythic Age braziers flanking the Castle entrance!
             _drawFlameBrazier(
@@ -777,6 +976,18 @@ class IsoWorldPainter extends CustomPainter {
             teamColor,
             teamAccent,
           );
+          if (isWorking) {
+            _drawWorkingSparks(
+              canvas,
+              Offset(center.dx, footBottom - drawH * 0.25),
+              z,
+              b.id,
+              sparkColor: const Color(0xFFFFCA28),
+              count: 4,
+              spreadX: drawW * 0.22,
+              height: 28.0,
+            );
+          }
           if (owner.age == AgeLevel.mythic) {
             _drawFlameBrazier(
               canvas,
@@ -785,14 +996,40 @@ class IsoWorldPainter extends CustomPainter {
               b.id + 3,
             );
           }
-        } else if (b.type == BuildingType.archeryRange ||
-            b.type == BuildingType.tower) {
+        } else if (b.type == BuildingType.archeryRange) {
           _drawBanner(
             canvas,
             Offset(center.dx, dst.top + 4 * z),
             z * 0.9,
             teamColor,
             teamAccent,
+          );
+          if (isWorking) {
+            _drawWorkingSparks(
+              canvas,
+              Offset(center.dx, footBottom - drawH * 0.28),
+              z,
+              b.id,
+              sparkColor: const Color(0xFFAED581),
+              count: 4,
+              spreadX: drawW * 0.22,
+              height: 24.0,
+            );
+          }
+        } else if (b.type == BuildingType.tower) {
+          _drawBanner(
+            canvas,
+            Offset(center.dx, dst.top + 4 * z),
+            z * 0.9,
+            teamColor,
+            teamAccent,
+          );
+          // Warm watchfire ember atop watchtower
+          _drawFlameBrazier(
+            canvas,
+            Offset(center.dx - 7 * z, dst.top + 16 * z),
+            z * 0.58,
+            b.id,
           );
         } else if (b.type == BuildingType.blacksmith) {
           _drawBanner(
@@ -802,31 +1039,59 @@ class IsoWorldPainter extends CustomPainter {
             teamColor,
             teamAccent,
           );
-          // Rising forge chimney smoke puffs
-          final puffT = (animClock * 0.55 + b.id * 0.3) % 1.0;
-          final chimPos = Offset(center.dx + drawW * 0.14, dst.top + drawH * 0.18);
-          canvas.drawCircle(
+          // Continuous forge chimney smoke + glowing anvil sparks!
+          _drawChimneySmoke(
+            canvas,
             Offset(
-              chimPos.dx + puffT * 9 * z,
-              chimPos.dy - puffT * 20 * z,
+              center.dx + (spritePick.flipX ? -drawW * 0.14 : drawW * 0.14),
+              dst.top + drawH * 0.18,
             ),
-            (3.8 + puffT * 5.2) * z,
+            z,
+            b.id,
+            active: true,
+            puffs: 3,
+          );
+          final anvilPos = Offset(
+            center.dx + (spritePick.flipX ? drawW * 0.08 : -drawW * 0.08),
+            footBottom - drawH * 0.24,
+          );
+          final forgeFlicker = 0.65 + 0.35 * math.sin(animClock * 9.5 + b.id);
+          canvas.drawCircle(
+            anvilPos,
+            10.5 * z * forgeFlicker,
             Paint()
-              ..color = Color.fromARGB(
-                ((1 - puffT) * 105).round(),
-                215,
-                210,
-                200,
-              ),
+              ..color = const Color(0x55FF6D00)
+              ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+          );
+          _drawWorkingSparks(
+            canvas,
+            anvilPos,
+            z,
+            b.id + 11,
+            sparkColor: const Color(0xFFFFAB40),
+            count: isWorking ? 6 : 3,
+            spreadX: 12.0,
+            height: 22.0,
           );
         } else if (b.type == BuildingType.house) {
-          // Small team-colored house pennant for clear ownership
+          // Small team-colored house pennant + cozy gentle hearth smoke
           _drawBanner(
             canvas,
             Offset(center.dx, dst.top + 8 * z),
             z * 0.72,
             teamColor,
             teamAccent,
+          );
+          _drawChimneySmoke(
+            canvas,
+            Offset(
+              center.dx + (viewQuad.isEven ? -drawW * 0.12 : drawW * 0.12),
+              dst.top + drawH * 0.14,
+            ),
+            z * 0.8,
+            b.id,
+            active: false,
+            puffs: 2,
           );
         }
       }
@@ -1526,24 +1791,44 @@ class IsoWorldPainter extends CustomPainter {
     Color primary,
     Color accent,
   ) {
-    final poleTop = Offset(base.dx, base.dy - 15 * z);
+    final poleTop = Offset(base.dx, base.dy - 17 * z);
     canvas.drawLine(
       base,
       poleTop,
       Paint()
         ..color = const Color(0xFFD7C299)
-        ..strokeWidth = 1.6 * z,
+        ..strokeWidth = 1.7 * z
+        ..strokeCap = StrokeCap.round,
     );
-    final wave = math.sin(animClock * 5.0 + base.dx * 0.05) * 2.5 * z;
+    // Golden finial ball atop banner mast
+    canvas.drawCircle(poleTop, 1.8 * z, Paint()..color = const Color(0xFFFFD54F));
+
+    // Smoothly rippling multi-segment cloth pennant waving in the wind!
+    final phase = animClock * 5.8 + base.dx * 0.04;
+    final w1 = math.sin(phase) * 1.9 * z;
+    final w2 = math.sin(phase - 1.4) * 3.1 * z;
+    final w3 = math.sin(phase - 2.6) * 3.6 * z;
     final flag = Path()
-      ..moveTo(poleTop.dx, poleTop.dy)
-      ..lineTo(poleTop.dx + 12 * z, poleTop.dy + 3 * z + wave)
-      ..lineTo(poleTop.dx, poleTop.dy + 8 * z)
+      ..moveTo(poleTop.dx, poleTop.dy + 0.5 * z)
+      ..quadraticBezierTo(
+        poleTop.dx + 6.5 * z,
+        poleTop.dy + 0.8 * z + w1,
+        poleTop.dx + 14.5 * z,
+        poleTop.dy + 2.5 * z + w2,
+      )
+      ..lineTo(poleTop.dx + 11.5 * z, poleTop.dy + 5.5 * z + w3 * 0.8)
+      ..lineTo(poleTop.dx + 14.5 * z, poleTop.dy + 8.0 * z + w2)
+      ..quadraticBezierTo(
+        poleTop.dx + 6.5 * z,
+        poleTop.dy + 7.5 * z + w1,
+        poleTop.dx,
+        poleTop.dy + 9.0 * z,
+      )
       ..close();
     canvas.drawPath(flag, Paint()..color = primary);
     canvas.drawCircle(
-      Offset(poleTop.dx + 4 * z, poleTop.dy + 4 * z),
-      1.6 * z,
+      Offset(poleTop.dx + 5.0 * z, poleTop.dy + 4.8 * z + w1 * 0.6),
+      1.8 * z,
       Paint()..color = accent,
     );
   }
@@ -1944,12 +2229,14 @@ class IsoWorldPainter extends CustomPainter {
     final localPlayer = sim.players[sim.config.localPlayerId];
     final ghostAge = localPlayer?.age ?? AgeLevel.archaic;
     final ghostTowerLv = localPlayer?.towerLevel ?? 0;
-    final ghostSprite = _buildingSpriteFor(
+    final ghostPick = _buildingSpriteFor(
       type,
       ghostAge,
       ghostTowerLv,
       GameTextures.instance,
+      _cameraQuadrant,
     );
+    final ghostSprite = ghostPick.img;
 
     final outer = Path()
       ..moveTo(c[0].dx, c[0].dy)
@@ -1995,6 +2282,11 @@ class IsoWorldPainter extends CustomPainter {
         dst.inflate(4),
         Paint()..color = Color.fromARGB((185 * pulse).round(), 255, 255, 255),
       );
+      if (ghostPick.flipX) {
+        canvas.translate(center.dx, 0);
+        canvas.scale(-1, 1);
+        canvas.translate(-center.dx, 0);
+      }
       canvas.drawImageRect(
         ghostSprite,
         src,
