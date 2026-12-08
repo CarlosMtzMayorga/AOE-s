@@ -92,7 +92,7 @@ class BuildingEntity {
   final int tileY;
   final int tileSize;
   double hp;
-  final double maxHp;
+  double maxHp;
   bool isComplete;
   double buildProgress; // 0..1
   double rallyX;
@@ -275,6 +275,7 @@ class PlayerRuntimeState {
   final PlayerSlotConfig config;
   final ResourcePool resources;
   final Set<UpgradeType> completedUpgrades = {};
+  AgeLevel age = AgeLevel.archaic;
   bool defeated = false;
   int score = 0;
 
@@ -283,16 +284,42 @@ class PlayerRuntimeState {
     required this.resources,
   });
 
+  bool hasAge(AgeLevel required) => age.index >= required.index;
+
+  int get towerLevel {
+    if (completedUpgrades.contains(UpgradeType.mythicKeep)) return 2;
+    if (completedUpgrades.contains(UpgradeType.guardTower)) return 1;
+    return 0;
+  }
+
+  double get ageAttackMultiplier =>
+      age == AgeLevel.mythic ? 1.2 : (age == AgeLevel.classical ? 1.08 : 1.0);
+  double get ageBuildingHpMultiplier =>
+      age == AgeLevel.mythic ? 1.3 : (age == AgeLevel.classical ? 1.15 : 1.0);
+
   int get meleeAttackBonus =>
-      completedUpgrades.contains(UpgradeType.forging) ? 4 : 0;
+      (completedUpgrades.contains(UpgradeType.forging) ? 4 : 0) +
+      (age == AgeLevel.mythic ? 3 : 0);
   int get armorBonus =>
-      completedUpgrades.contains(UpgradeType.shields) ? 2 : 0;
+      (completedUpgrades.contains(UpgradeType.shields) ? 2 : 0) +
+      (age == AgeLevel.mythic ? 1 : 0);
   double get gatherRateMultiplier =>
       completedUpgrades.contains(UpgradeType.gatheringTools) ? 1.35 : 1.0;
   int get carryCapacity =>
       completedUpgrades.contains(UpgradeType.gatheringTools) ? 15 : 10;
   int get rangedAttackBonus =>
-      completedUpgrades.contains(UpgradeType.fireArrows) ? 4 : 0;
+      (completedUpgrades.contains(UpgradeType.fireArrows) ? 4 : 0) +
+      (age == AgeLevel.mythic ? 2 : 0);
   double get rangedRangeBonus =>
       completedUpgrades.contains(UpgradeType.fireArrows) ? 1.4 : 0.0;
+
+  double get towerAttackBonus =>
+      (towerLevel == 2 ? 16.0 : (towerLevel == 1 ? 6.0 : 0.0)) +
+      rangedAttackBonus;
+  double get towerRangeBonus =>
+      (towerLevel == 2 ? 2.5 : (towerLevel == 1 ? 1.2 : 0.0)) +
+      rangedRangeBonus;
+  double get towerCooldownMultiplier => towerLevel == 2 ? 0.72 : 1.0;
+  double get towerHpBonus =>
+      towerLevel == 2 ? 660.0 : (towerLevel == 1 ? 260.0 : 0.0);
 }

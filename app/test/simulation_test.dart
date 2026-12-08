@@ -94,30 +94,37 @@ void main() {
       expect(sim.players[1]!.resources.wood, greaterThan(initialWood));
     });
 
-    test('building a house raises population cap and barracks trains Minotaur',
+    test('villager auto-chains pending constructions and Ages unlock Minotaur & Tower upgrades',
         () {
       final sim = RtsSimulation.create(_makeTestConfig(aiOpponent: false));
+      // Give ample resources to test Age II -> Age III, multi-build chaining & Tower upgrade
+      sim.players[1]!.resources.food = 1200;
+      sim.players[1]!.resources.wood = 1200;
+      sim.players[1]!.resources.gold = 1200;
+
       final vill = sim.units
           .firstWhere((u) => u.playerId == 1 && u.type == UnitType.villager);
       final tc = sim.buildings
           .firstWhere((b) => b.playerId == 1 && b.type == BuildingType.townCenter);
 
-      final initialPopCap = sim.populationCap(1);
-      expect(initialPopCap, equals(10));
+      expect(sim.populationCap(1), equals(10));
 
-      // Find valid tile near TC for a House
-      int? buildX, buildY;
-      for (int dy = -6; dy <= 6 && buildX == null; dy++) {
-        for (int dx = -6; dx <= 6 && buildX == null; dx++) {
+      // Place TWO houses consecutively with the SAME villager -> must finish BOTH automatically!
+      final spots = <(int, int)>[];
+      for (int dy = -6; dy <= 6 && spots.length < 2; dy++) {
+        for (int dx = -6; dx <= 6 && spots.length < 2; dx++) {
           final tx = tc.tileX + dx;
           final ty = tc.tileY + dy;
           if (sim.map.canPlaceBuilding(tx, ty, 2)) {
-            buildX = tx;
-            buildY = ty;
+            if (spots.isEmpty ||
+                (tx - spots.first.$1).abs() >= 3 ||
+                (ty - spots.first.$2).abs() >= 3) {
+              spots.add((tx, ty));
+            }
           }
         }
       }
-      expect(buildX, isNotNull);
+      expect(spots.length, equals(2));
 
       sim.stepTick([
         GameCommand(
@@ -125,21 +132,57 @@ void main() {
           playerId: 1,
           entityIds: [vill.id],
           buildingType: BuildingType.house,
-          targetX: buildX!.toDouble(),
-          targetY: buildY!.toDouble(),
+          targetX: spots[0].$1.toDouble(),
+          targetY: spots[0].$2.toDouble(),
+        ),
+        GameCommand(
+          type: CommandType.build,
+          playerId: 1,
+          entityIds: [vill.id],
+          buildingType: BuildingType.house,
+          targetX: spots[1].$1.toDouble(),
+          targetY: spots[1].$2.toDouble(),
         ),
       ]);
 
-      for (int i = 0; i < 350; i++) {
+      for (int i = 0; i < 650; i++) {
         sim.stepTick(const []);
       }
 
-      expect(sim.populationCap(1), equals(15));
+      // Both houses completed automatically -> pop cap 10 + 5 + 5 = 20!
+      expect(sim.populationCap(1), equals(20));
 
-      // Now build Barracks and train a Mythic Minotaur
+      // Advance Age I -> II -> III at Town Center
+      sim.stepTick([
+        GameCommand(
+          type: CommandType.upgrade,
+          playerId: 1,
+          targetId: tc.id,
+          upgradeType: UpgradeType.ageClassical,
+        ),
+      ]);
+      for (int i = 0; i < 320; i++) {
+        sim.stepTick(const []);
+      }
+      expect(sim.players[1]!.age, equals(AgeLevel.classical));
+
+      sim.stepTick([
+        GameCommand(
+          type: CommandType.upgrade,
+          playerId: 1,
+          targetId: tc.id,
+          upgradeType: UpgradeType.ageMythic,
+        ),
+      ]);
+      for (int i = 0; i < 400; i++) {
+        sim.stepTick(const []);
+      }
+      expect(sim.players[1]!.age, equals(AgeLevel.mythic));
+
+      // Now build Barracks + Tower, upgrade Tower to Guard Tower, and train Minotaur!
       int? barX, barY;
-      for (int dy = -8; dy <= 8 && barX == null; dy++) {
-        for (int dx = -8; dx <= 8 && barX == null; dx++) {
+      for (int dy = -9; dy <= 9 && barX == null; dy++) {
+        for (int dx = -9; dx <= 9 && barX == null; dx++) {
           final tx = tc.tileX + dx;
           final ty = tc.tileY + dy;
           if (sim.map.canPlaceBuilding(tx, ty, 3)) {
@@ -219,20 +262,19 @@ void main() {
       expect(parsed.buildingType, equals(cmd.buildingType));
     });
 
-    test('IsoCamera worldToScreen and screenToWorld stay exact at all 4 rotation angles',
+    test('IsoCamera worldToScreen and screenToWorld stay exact at arbitrary 360° yaw angles',
         () {
       final cam = IsoCamera();
       const viewport = Size(1280, 720);
       cam.centerOnWorld(14.5, 19.25);
 
-      for (int step = 0; step < 4; step++) {
+      for (final yaw in const [0.0, 0.55, 1.37, 2.8, 4.9]) {
+        cam.setYawImmediate(yaw, viewport);
         final screenPt = cam.worldToScreen(17.4, 21.8, viewport);
         final backWorld = cam.screenToWorld(screenPt, viewport);
         expect(backWorld.dx, closeTo(17.4, 0.001));
         expect(backWorld.dy, closeTo(21.8, 0.001));
-        cam.rotateBy(1, viewport);
       }
-      expect(cam.rotationStep, equals(0));
     });
   });
 }

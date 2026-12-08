@@ -17,7 +17,24 @@ enum BuildingType {
   wall,
 }
 
-enum UpgradeType { forging, shields, gatheringTools, fireArrows }
+enum UpgradeType {
+  forging,
+  shields,
+  gatheringTools,
+  fireArrows,
+  guardTower,
+  mythicKeep,
+  ageClassical,
+  ageMythic,
+}
+
+enum AgeLevel { archaic, classical, mythic }
+
+String ageNameEs(AgeLevel age) => switch (age) {
+      AgeLevel.archaic => 'I. Arcaica',
+      AgeLevel.classical => 'II. Clásica',
+      AgeLevel.mythic => 'III. Mítica',
+    };
 
 enum MapPreset { goldenValley, twinRivers, titansPass }
 
@@ -97,6 +114,7 @@ class UnitSpec {
   final double splashRadius;
   final UnitType? bonusAgainst;
   final double bonusDamage;
+  final AgeLevel requiredAge;
 
   const UnitSpec({
     required this.type,
@@ -116,6 +134,7 @@ class UnitSpec {
     this.splashRadius = 0.0,
     this.bonusAgainst,
     this.bonusDamage = 0.0,
+    this.requiredAge = AgeLevel.archaic,
   });
 }
 
@@ -135,6 +154,7 @@ class BuildingSpec {
   final bool isDropOff;
   final List<UnitType> trainableUnits;
   final List<UpgradeType> upgrades;
+  final AgeLevel requiredAge;
 
   const BuildingSpec({
     required this.type,
@@ -152,6 +172,7 @@ class BuildingSpec {
     this.isDropOff = false,
     this.trainableUnits = const [],
     this.upgrades = const [],
+    this.requiredAge = AgeLevel.archaic,
   });
 }
 
@@ -161,6 +182,8 @@ class UpgradeSpec {
   final String descEs;
   final ResourceCost cost;
   final double researchTime;
+  final AgeLevel requiredAge;
+  final UpgradeType? prerequisite;
 
   const UpgradeSpec({
     required this.type,
@@ -168,6 +191,8 @@ class UpgradeSpec {
     required this.descEs,
     required this.cost,
     required this.researchTime,
+    this.requiredAge = AgeLevel.archaic,
+    this.prerequisite,
   });
 }
 
@@ -235,6 +260,7 @@ const Map<UnitType, UnitSpec> kUnitSpecs = {
     popCost: 2,
     bonusAgainst: UnitType.archer,
     bonusDamage: 7,
+    requiredAge: AgeLevel.classical,
   ),
   UnitType.mythic: UnitSpec(
     type: UnitType.mythic,
@@ -251,6 +277,7 @@ const Map<UnitType, UnitSpec> kUnitSpecs = {
     trainTime: 13.0,
     popCost: 3,
     splashRadius: 1.65,
+    requiredAge: AgeLevel.mythic,
   ),
 };
 
@@ -270,6 +297,7 @@ const Map<BuildingType, BuildingSpec> kBuildingSpecs = {
     attackCooldown: 1.5,
     isDropOff: true,
     trainableUnits: [UnitType.villager],
+    upgrades: [UpgradeType.ageClassical, UpgradeType.ageMythic],
   ),
   BuildingType.house: BuildingSpec(
     type: BuildingType.house,
@@ -323,7 +351,7 @@ const Map<BuildingType, BuildingSpec> kBuildingSpecs = {
   BuildingType.tower: BuildingSpec(
     type: BuildingType.tower,
     nameEs: 'Torre',
-    shortDescEs: 'Defensa automática con flechas',
+    shortDescEs: 'Defensa automática con mejoras de fortaleza',
     cost: ResourceCost(wood: 85, gold: 55),
     maxHp: 540,
     tileSize: 2,
@@ -332,6 +360,7 @@ const Map<BuildingType, BuildingSpec> kBuildingSpecs = {
     attack: 16,
     attackRange: 7.2,
     attackCooldown: 1.25,
+    upgrades: [UpgradeType.guardTower, UpgradeType.mythicKeep],
   ),
   BuildingType.wall: BuildingSpec(
     type: BuildingType.wall,
@@ -373,6 +402,41 @@ const Map<UpgradeType, UpgradeSpec> kUpgradeSpecs = {
     descEs: '+4 daño y +1.4 alcance a arqueros y torres',
     cost: ResourceCost(wood: 110, gold: 100),
     researchTime: 13.0,
+    requiredAge: AgeLevel.classical,
+  ),
+  UpgradeType.guardTower: UpgradeSpec(
+    type: UpgradeType.guardTower,
+    nameEs: 'Torre Guardia',
+    descEs: '+260 HP, +6 daño y +1.2 alcance a todas las Torres',
+    cost: ResourceCost(wood: 95, gold: 80),
+    researchTime: 11.0,
+    requiredAge: AgeLevel.classical,
+  ),
+  UpgradeType.mythicKeep: UpgradeSpec(
+    type: UpgradeType.mythicKeep,
+    nameEs: 'Fortaleza Mítica',
+    descEs: '+400 HP, +10 daño, disparo rápido y brasero mítico',
+    cost: ResourceCost(wood: 150, gold: 160),
+    researchTime: 14.0,
+    requiredAge: AgeLevel.mythic,
+    prerequisite: UpgradeType.guardTower,
+  ),
+  UpgradeType.ageClassical: UpgradeSpec(
+    type: UpgradeType.ageClassical,
+    nameEs: 'Edad Clásica',
+    descEs: 'Avanza a Edad II: desbloquea Jinetes, Torre Guardia y +15% HP',
+    cost: ResourceCost(food: 220, gold: 120),
+    researchTime: 14.0,
+    requiredAge: AgeLevel.archaic,
+  ),
+  UpgradeType.ageMythic: UpgradeSpec(
+    type: UpgradeType.ageMythic,
+    nameEs: 'Edad Mítica',
+    descEs: 'Avanza a Edad III: desbloquea Minotauro, Fortaleza Mítica y +20% ataque',
+    cost: ResourceCost(food: 360, gold: 260),
+    researchTime: 18.0,
+    requiredAge: AgeLevel.classical,
+    prerequisite: UpgradeType.ageClassical,
   ),
 };
 

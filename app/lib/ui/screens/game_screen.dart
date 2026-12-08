@@ -59,10 +59,13 @@ class _GameScreenState extends State<GameScreen>
   Duration _lastFrameTime = Duration.zero;
   double _simAccumulator = 0.0;
 
-  // Multi-touch pan / zoom + marquee box
+  // Multi-touch pan / zoom / smooth 360° orbit + marquee box
   int _activePointers = 0;
   double _scaleStartZoom = 1.0;
+  double _scaleStartYaw = 0.0;
+  int _orbitSpinDir = 0; // -1 left, +1 right while holding button or Q/E
   Offset? _lastFocalPoint;
+  double? _lastRightDragX;
   bool _isBoxSelecting = false;
   Offset? _boxStart;
   Rect? _selectionBox;
@@ -148,6 +151,13 @@ class _GameScreenState extends State<GameScreen>
     _lastFrameTime = elapsed;
     _animClock += dt;
     _simAccumulator += dt;
+
+    // Smooth continuous 360° camera orbit (hold button / Q / E / smooth ease)
+    if (_orbitSpinDir != 0) {
+      _camera.setYawImmediate(_camera.yaw + _orbitSpinDir * 1.65 * dt, _viewportSize);
+    } else {
+      _camera.tickSmoothOrbit(dt, _viewportSize);
+    }
 
     if (!widget.transport.isMultiplayer) {
       final offline = widget.transport as OfflineSessionTransport;
@@ -263,16 +273,16 @@ class _GameScreenState extends State<GameScreen>
     }
   }
 
-  void _rotateCamera(int deltaSteps) {
+  void _nudgeOrbitCamera(int dir) {
     SoundManager.instance.play(SoundCue.uiClick);
     setState(() {
-      _camera.rotateBy(deltaSteps, _viewportSize);
-      if (_placementMode != null) {
-        final anchor = _lastHoverPos ??
-            Offset(_viewportSize.width * 0.5, _viewportSize.height * 0.5);
-        _placementTile = _tileForScreenPos(anchor, _placementMode!);
-      }
+      _camera.nudgeOrbit(dir * math.pi / 6); // smooth 30° animated orbit
     });
+  }
+
+  void _resetCameraNorth() {
+    SoundManager.instance.play(SoundCue.uiClick);
+    setState(() => _camera.resetNorth());
   }
 
   // ==================== TOUCH INPUT HANDLING ====================
@@ -489,6 +499,7 @@ class _GameScreenState extends State<GameScreen>
 
   void _handleScaleStart(ScaleStartDetails details) {
     _scaleStartZoom = _camera.zoom;
+    _scaleStartYaw = _camera.yaw;
     _lastFocalPoint = details.localFocalPoint;
   }
 
@@ -509,7 +520,10 @@ class _GameScreenState extends State<GameScreen>
     }
 
     if (details.pointerCount >= 2) {
-      // Pinch-to-zoom + 2-finger pan
+      // Pinch-to-zoom + 2-finger smooth twist orbit + 2-finger pan!
+      if (details.rotation.abs() > 0.06) {
+        _camera.setYawImmediate(_scaleStartYaw + details.rotation, _viewportSize);
+      }
       final targetZoom = _scaleStartZoom * details.scale;
       _camera.zoomAround(targetZoom, details.localFocalPoint, _viewportSize);
       if (_lastFocalPoint != null) {
@@ -709,20 +723,31 @@ class _GameScreenState extends State<GameScreen>
       focusNode: _keyboardFocus,
       autofocus: true,
       onKeyEvent: (_, event) {
-        if (!_chatOpen && event is KeyDownEvent) {
-          if (event.logicalKey == LogicalKeyboardKey.keyQ) {
-            _rotateCamera(-1);
-            return KeyEventResult.handled;
-          } else if (event.logicalKey == LogicalKeyboardKey.keyE) {
-            _rotateCamera(1);
-            return KeyEventResult.handled;
-          } else if (event.logicalKey == LogicalKeyboardKey.escape &&
-              _placementMode != null) {
-            setState(() {
-              _placementMode = null;
-              _placementTile = null;
-            });
-            return KeyEventResult.handled;
+        if (!_chatOpen) {
+          if (event is KeyDownEvent) {
+            if (event.logicalKey == LogicalKeyboardKey.keyQ) {
+              _orbitSpinDir = -1;
+              return KeyEventResult.handled;
+            } else if (event.logicalKey == LogicalKeyboardKey.keyE) {
+              _orbitSpinDir = 1;
+              return KeyEventResult.handled;
+            } else if (event.logicalKey == LogicalKeyboardKey.keyR) {
+              _resetCameraNorth();
+              return KeyEventResult.handled;
+            } else if (event.logicalKey == LogicalKeyboardKey.escape &&
+                _placementMode != null) {
+              setState(() {
+                _placementMode = null;
+                _placementTile = null;
+              });
+              return KeyEventResult.handled;
+            }
+          } else if (event is KeyUpEvent) {
+            if (event.logicalKey == LogicalKeyboardKey.keyQ ||
+                event.logicalKey == LogicalKeyboardKey.keyE) {
+              _orbitSpinDir = 0;
+              return KeyEventResult.handled;
+            }
           }
         }
         return KeyEventResult.ignored;
@@ -748,11 +773,33 @@ class _GameScreenState extends State<GameScreen>
                     }
                   },
                   child: Listener(
-                  onPointerDown: (_) => _activePointers++,
-                  onPointerUp: (_) =>
-                      _activePointers = math.max(0, _activePointers - 1),
-                  onPointerCancel: (_) =>
-                      _activePointers = math.max(0, _activePointers - 1),
+                  onPointerDown: (e) {
+                    _activePointers++;
+                    if (e.buttons == kSecondaryMouseButton) {
+                      _lastRightDragX = e.localPosition.dx;
+                    }
+                  },
+                  onPointerMove: (e) {
+                    if (e.buttons == kSecondaryMouseButton &&
+                        _lastRightDragX != null) {
+                      final dx = e.localPosition.dx - _lastRightDragX!;
+                      _lastRightDragX = e.localPosition.dx;
+                      setState(() {
+                        _camera.setYawImmediate(
+                          _camera.yaw + dx * 0.0085,
+                          _viewportSize,
+                        );
+                      });
+                    }
+                  },
+                  onPointerUp: (_) {
+                    _activePointers = math.max(0, _activePointers - 1);
+                    _lastRightDragX = null;
+                  },
+                  onPointerCancel: (_) {
+                    _activePointers = math.max(0, _activePointers - 1);
+                    _lastRightDragX = null;
+                  },
                   onPointerSignal: (event) {
                     if (event is PointerScrollEvent) {
                       final factor = event.scrollDelta.dy < 0 ? 1.12 : 0.89;
@@ -1089,6 +1136,50 @@ class _GameScreenState extends State<GameScreen>
                   fontSize: 13,
                 ),
               ),
+              const SizedBox(width: 10),
+              Container(width: 1, height: 18, color: const Color(0x55C8A054)),
+              const SizedBox(width: 8),
+              // Clickable Age Emblem Pill (jumps to Town Center to advance Age!)
+              InkWell(
+                onTap: _focusTownCenter,
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: local.age == AgeLevel.mythic
+                        ? const Color(0xFF5D4010)
+                        : const Color(0xFF332618),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: local.age == AgeLevel.mythic
+                          ? const Color(0xFFFFD54F)
+                          : const Color(0x99C8A054),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        local.age == AgeLevel.mythic
+                            ? Icons.auto_awesome
+                            : Icons.account_balance,
+                        color: const Color(0xFFFFD54F),
+                        size: 13,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        ageNameEs(local.age),
+                        style: const TextStyle(
+                          color: Color(0xFFFFE082),
+                          fontWeight: FontWeight.w900,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -1116,37 +1207,56 @@ class _GameScreenState extends State<GameScreen>
                 ),
               ),
               const SizedBox(width: 10),
-              // Camera Rotate Left / Compass / Rotate Right
-              InkWell(
-                onTap: () => _rotateCamera(-1),
+              // Smooth Continuous 360° Orbit Controls (tap = smooth 30°, hold = free spin, tap compass = North!)
+              GestureDetector(
+                onTap: () => _nudgeOrbitCamera(-1),
+                onTapDown: (_) => _orbitSpinDir = -1,
+                onTapUp: (_) => _orbitSpinDir = 0,
+                onTapCancel: () => _orbitSpinDir = 0,
                 child: const Tooltip(
-                  message: 'Girar cámara izquierda (Q)',
-                  child: Icon(
-                    Icons.rotate_left,
-                    color: Color(0xFFFFE082),
-                    size: 20,
-                  ),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 3),
-                child: Text(
-                  _camera.compassLabel,
-                  style: const TextStyle(
-                    color: Color(0xFFC8A054),
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w900,
+                  message: 'Mantén o toca para girar suave izquierda (Q)',
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 2),
+                    child: Icon(
+                      Icons.rotate_left,
+                      color: Color(0xFFFFE082),
+                      size: 20,
+                    ),
                   ),
                 ),
               ),
               InkWell(
-                onTap: () => _rotateCamera(1),
+                onTap: _resetCameraNorth,
+                borderRadius: BorderRadius.circular(6),
+                child: Tooltip(
+                  message: 'Restablecer vista al Norte (R)',
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                    child: Text(
+                      _camera.compassLabel,
+                      style: const TextStyle(
+                        color: Color(0xFFFFD54F),
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: () => _nudgeOrbitCamera(1),
+                onTapDown: (_) => _orbitSpinDir = 1,
+                onTapUp: (_) => _orbitSpinDir = 0,
+                onTapCancel: () => _orbitSpinDir = 0,
                 child: const Tooltip(
-                  message: 'Girar cámara derecha (E)',
-                  child: Icon(
-                    Icons.rotate_right,
-                    color: Color(0xFFFFE082),
-                    size: 20,
+                  message: 'Mantén o toca para girar suave derecha (E)',
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 2),
+                    child: Icon(
+                      Icons.rotate_right,
+                      color: Color(0xFFFFE082),
+                      size: 20,
+                    ),
                   ),
                 ),
               ),
@@ -1407,8 +1517,14 @@ class _GameScreenState extends State<GameScreen>
         ? 'HP ${b.hp.round()}/${b.maxHp.round()}'
         : 'Construyendo ${(b.buildProgress * 100).round()}%';
 
+    final displayName = b.type == BuildingType.tower
+        ? (local.towerLevel == 2
+            ? 'Fortaleza Mítica'
+            : (local.towerLevel == 1 ? 'Torre Guardia' : 'Torre'))
+        : b.spec.nameEs;
+
     return _HudFrame(
-      title: '${b.spec.nameEs}  •  $statusStr',
+      title: '$displayName  •  $statusStr',
       trailing: b.trainQueue.isNotEmpty
           ? Text(
               'Cola: ${b.trainQueue.length}/5',
@@ -1428,18 +1544,22 @@ class _GameScreenState extends State<GameScreen>
               spacing: 6,
               runSpacing: 6,
               children: [
-                // Trainable units
+                // Trainable units (showing Age requirement if locked!)
                 for (final ut in b.spec.trainableUnits) ...[
                   Builder(builder: (_) {
                     final spec = kUnitSpecs[ut]!;
+                    final hasAge = local.hasAge(spec.requiredAge);
                     final hasPop = popUsed + spec.popCost <= popCap;
                     final canAfford = local.resources.canAfford(spec.cost);
+                    final subtitle = !hasAge
+                        ? 'Req. ${ageNameEs(spec.requiredAge).split(' ').first}'
+                        : (hasPop ? spec.cost.shortLabel() : 'Falta Casa');
                     return _CommandButton(
-                      icon: _unitIcon(ut),
+                      icon: hasAge ? _unitIcon(ut) : Icons.lock_outline,
                       title: spec.nameEs,
-                      subtitle: hasPop ? spec.cost.shortLabel() : 'Falta Casa',
-                      enabled: hasPop && canAfford,
-                      mythicGlow: ut == UnitType.mythic,
+                      subtitle: subtitle,
+                      enabled: hasAge && hasPop && canAfford,
+                      mythicGlow: ut == UnitType.mythic && hasAge,
                       onTap: () {
                         _issueCommand(GameCommand(
                           type: CommandType.train,
@@ -1451,23 +1571,58 @@ class _GameScreenState extends State<GameScreen>
                     );
                   }),
                 ],
-                // Blacksmith upgrades
+                // Upgrades (Age Advance in Town Center, Tower upgrades in Tower, Gear in Blacksmith)
                 for (final upg in b.spec.upgrades) ...[
                   Builder(builder: (_) {
                     final spec = kUpgradeSpecs[upg]!;
                     final done = local.completedUpgrades.contains(upg);
+                    // In Town Center, hide Classical once done and hide Mythic until Classical is done
+                    if (upg == UpgradeType.ageClassical && done) {
+                      return const SizedBox.shrink();
+                    }
+                    if (upg == UpgradeType.ageMythic &&
+                        !local.completedUpgrades
+                            .contains(UpgradeType.ageClassical)) {
+                      return const SizedBox.shrink();
+                    }
+                    final prereqOk = spec.prerequisite == null ||
+                        local.completedUpgrades.contains(spec.prerequisite);
+                    final hasAge = local.hasAge(spec.requiredAge);
                     final researching = b.activeResearch?.upgradeType == upg;
                     final canAfford = local.resources.canAfford(spec.cost);
+                    final isAgeBtn = upg == UpgradeType.ageClassical ||
+                        upg == UpgradeType.ageMythic;
+
+                    String sub;
+                    if (done) {
+                      sub = 'Mejorado';
+                    } else if (researching) {
+                      sub = '${(b.activeResearch!.progress * 100).round()}%';
+                    } else if (!hasAge) {
+                      sub = 'Req. ${ageNameEs(spec.requiredAge).split(' ').first}';
+                    } else if (!prereqOk) {
+                      sub = 'Req. Nivel 1';
+                    } else {
+                      sub = spec.cost.shortLabel();
+                    }
+
                     return _CommandButton(
-                      icon: done ? Icons.check_circle : Icons.auto_awesome,
-                      title: spec.nameEs.split(' ').first,
-                      subtitle: done
-                          ? 'Mejorado'
-                          : (researching
-                              ? '${(b.activeResearch!.progress * 100).round()}%'
-                              : spec.cost.shortLabel()),
-                      enabled: !done && b.activeResearch == null && canAfford,
+                      icon: done
+                          ? Icons.check_circle
+                          : (isAgeBtn
+                              ? Icons.upgrade
+                              : (hasAge && prereqOk
+                                  ? Icons.auto_awesome
+                                  : Icons.lock_outline)),
+                      title: spec.nameEs,
+                      subtitle: sub,
+                      enabled: !done &&
+                          prereqOk &&
+                          hasAge &&
+                          b.activeResearch == null &&
+                          canAfford,
                       highlighted: researching || done,
+                      mythicGlow: isAgeBtn || upg == UpgradeType.mythicKeep,
                       onTap: () {
                         _issueCommand(GameCommand(
                           type: CommandType.upgrade,

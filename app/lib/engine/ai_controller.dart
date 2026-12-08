@@ -170,7 +170,29 @@ class RtsAiController {
       }
     }
 
-    // 5. Research upgrades at Blacksmith
+    // 5. Advance Ages at Town Center, research Blacksmith upgrades & Tower upgrades!
+    if (tc != null && tc.activeResearch == null) {
+      if (player.age == AgeLevel.archaic &&
+          villagers.length >= 6 &&
+          player.resources.canAfford(kUpgradeSpecs[UpgradeType.ageClassical]!.cost)) {
+        cmds.add(GameCommand(
+          type: CommandType.upgrade,
+          playerId: playerId,
+          targetId: tc.id,
+          upgradeType: UpgradeType.ageClassical,
+        ));
+      } else if (player.age == AgeLevel.classical &&
+          military.length >= 4 &&
+          player.resources.canAfford(kUpgradeSpecs[UpgradeType.ageMythic]!.cost)) {
+        cmds.add(GameCommand(
+          type: CommandType.upgrade,
+          playerId: playerId,
+          targetId: tc.id,
+          upgradeType: UpgradeType.ageMythic,
+        ));
+      }
+    }
+
     final blacksmith = myBuildings
         .where((b) =>
             b.type == BuildingType.blacksmith &&
@@ -178,9 +200,11 @@ class RtsAiController {
             b.activeResearch == null)
         .firstOrNull;
     if (blacksmith != null) {
-      for (final upg in UpgradeType.values) {
+      for (final upg in blacksmith.spec.upgrades) {
+        final spec = kUpgradeSpecs[upg]!;
         if (!player.completedUpgrades.contains(upg) &&
-            player.resources.canAfford(kUpgradeSpecs[upg]!.cost)) {
+            player.hasAge(spec.requiredAge) &&
+            player.resources.canAfford(spec.cost)) {
           cmds.add(GameCommand(
             type: CommandType.upgrade,
             playerId: playerId,
@@ -192,16 +216,44 @@ class RtsAiController {
       }
     }
 
-    // 6. Train balanced military army (Infantry, Archers, Cavalry, Minotaur!)
+    final tower = myBuildings
+        .where((b) =>
+            b.type == BuildingType.tower &&
+            b.isComplete &&
+            b.activeResearch == null)
+        .firstOrNull;
+    if (tower != null) {
+      for (final upg in tower.spec.upgrades) {
+        final spec = kUpgradeSpecs[upg]!;
+        final prereqOk = spec.prerequisite == null ||
+            player.completedUpgrades.contains(spec.prerequisite);
+        if (!player.completedUpgrades.contains(upg) &&
+            prereqOk &&
+            player.hasAge(spec.requiredAge) &&
+            player.resources.canAfford(spec.cost)) {
+          cmds.add(GameCommand(
+            type: CommandType.upgrade,
+            playerId: playerId,
+            targetId: tower.id,
+            upgradeType: upg,
+          ));
+          break;
+        }
+      }
+    }
+
+    // 6. Train balanced military army (Infantry, Archers, Cavalry in Age II, Minotaur in Age III!)
     for (final b in myBuildings) {
       if (!b.isComplete || b.trainQueue.length >= 2) continue;
       if (b.type == BuildingType.barracks) {
-        final wantMythic = military.length >= 4 &&
+        final wantMythic = player.hasAge(AgeLevel.mythic) &&
+            military.length >= 4 &&
             player.resources.canAfford(kUnitSpecs[UnitType.mythic]!.cost) &&
             popUsed + kUnitSpecs[UnitType.mythic]!.popCost <= popCap;
         final unitToTrain = wantMythic ? UnitType.mythic : UnitType.infantry;
         final spec = kUnitSpecs[unitToTrain]!;
-        if (popUsed + spec.popCost <= popCap &&
+        if (player.hasAge(spec.requiredAge) &&
+            popUsed + spec.popCost <= popCap &&
             player.resources.canAfford(spec.cost)) {
           cmds.add(GameCommand(
             type: CommandType.train,
@@ -215,10 +267,13 @@ class RtsAiController {
             military.where((u) => u.type == UnitType.archer).length;
         final cavCount =
             military.where((u) => u.type == UnitType.cavalry).length;
-        final unitToTrain =
-            cavCount < archerCount ~/ 2 ? UnitType.cavalry : UnitType.archer;
+        final canTrainCav = player.hasAge(AgeLevel.classical);
+        final unitToTrain = (canTrainCav && cavCount < archerCount ~/ 2)
+            ? UnitType.cavalry
+            : UnitType.archer;
         final spec = kUnitSpecs[unitToTrain]!;
-        if (popUsed + spec.popCost <= popCap &&
+        if (player.hasAge(spec.requiredAge) &&
+            popUsed + spec.popCost <= popCap &&
             player.resources.canAfford(spec.cost)) {
           cmds.add(GameCommand(
             type: CommandType.train,

@@ -178,6 +178,11 @@ class RtsSimulation {
     required bool complete,
   }) {
     final spec = kBuildingSpecs[type]!;
+    final p = players[playerId];
+    var computedMaxHp = spec.maxHp * (p?.ageBuildingHpMultiplier ?? 1.0);
+    if (type == BuildingType.tower && p != null) {
+      computedMaxHp += p.towerHpBonus;
+    }
     final b = BuildingEntity(
       id: _nextEntityId++,
       playerId: playerId,
@@ -185,7 +190,7 @@ class RtsSimulation {
       tileX: tileX,
       tileY: tileY,
       tileSize: spec.tileSize,
-      maxHp: spec.maxHp,
+      maxHp: computedMaxHp,
       isComplete: complete,
     );
     buildings.add(b);
@@ -384,6 +389,15 @@ class RtsSimulation {
             .where((u) => u.type == UnitType.villager)
             .toList();
         for (final v in builders) {
+          // If the villager is already constructing an unfinished building, let them
+          // finish it first — they will automatically chain to this pending site next!
+          final currentSite =
+              v.buildTargetId >= 0 ? findBuildingById(v.buildTargetId) : null;
+          if (currentSite != null &&
+              currentSite.isAlive &&
+              !currentSite.isComplete) {
+            continue;
+          }
           v.clearOrders();
           v.buildTargetId = b.id;
           v.path = map.findPath(v.x, v.y, b.centerX, b.centerY);
@@ -407,6 +421,15 @@ class RtsSimulation {
             .where((u) => u.type == UnitType.villager)
             .toList();
         for (final v in builders) {
+          // If the villager is already constructing an unfinished building, let them
+          // finish it first — they will automatically chain to this pending site next!
+          final currentSite =
+              v.buildTargetId >= 0 ? findBuildingById(v.buildTargetId) : null;
+          if (currentSite != null &&
+              currentSite.isAlive &&
+              !currentSite.isComplete) {
+            continue;
+          }
           v.clearOrders();
           v.buildTargetId = b.id;
           v.path = map.findPath(v.x, v.y, b.centerX, b.centerY);
@@ -435,6 +458,7 @@ class RtsSimulation {
         if (!b.spec.trainableUnits.contains(uType)) return;
         if (b.trainQueue.length >= 5) return;
         final uSpec = kUnitSpecs[uType]!;
+        if (!player.hasAge(uSpec.requiredAge)) return;
         if (populationUsed(cmd.playerId) + uSpec.popCost >
             populationCap(cmd.playerId)) {
           return;
@@ -458,7 +482,18 @@ class RtsSimulation {
         }
         if (!b.spec.upgrades.contains(upg)) return;
         if (player.completedUpgrades.contains(upg)) return;
+        // Prevent duplicate research of the same upgrade on another building
+        final alreadyResearching = buildings.any((other) =>
+            other.playerId == cmd.playerId &&
+            other.isAlive &&
+            other.activeResearch?.upgradeType == upg);
+        if (alreadyResearching) return;
         final uSpec = kUpgradeSpecs[upg]!;
+        if (!player.hasAge(uSpec.requiredAge)) return;
+        if (uSpec.prerequisite != null &&
+            !player.completedUpgrades.contains(uSpec.prerequisite)) {
+          return;
+        }
         if (!player.resources.spend(uSpec.cost)) return;
         b.activeResearch =
             ResearchState(upgradeType: upg, totalTime: uSpec.researchTime);
@@ -534,40 +569,71 @@ class RtsSimulation {
         }
       }
 
-      // 2. Blacksmith research
+      // 2. Building research (Blacksmith, Tower upgrades, Town Center Age advance!)
       if (b.activeResearch != null) {
         b.activeResearch!.remainingTime -= dt;
         if (b.activeResearch!.remainingTime <= 0) {
           final done = b.activeResearch!.upgradeType;
           b.activeResearch = null;
           player.completedUpgrades.add(done);
-          player.score += 60;
+          player.score += 75;
+
+          // Apply Age Progression or Tower Upgrade immediate boosts!
+          if (done == UpgradeType.ageClassical &&
+              player.age == AgeLevel.archaic) {
+            player.age = AgeLevel.classical;
+            _applyBuildingHpBoost(b.playerId, 1.15);
+            _queueLocalSound(b.playerId, SoundCue.horn);
+          } else if (done == UpgradeType.ageMythic) {
+            player.age = AgeLevel.mythic;
+            _applyBuildingHpBoost(b.playerId, 1.13);
+            _queueLocalSound(b.playerId, SoundCue.victory);
+          } else if (done == UpgradeType.guardTower) {
+            _applyTowerUpgradeBoost(b.playerId, 260.0);
+          } else if (done == UpgradeType.mythicKeep) {
+            _applyTowerUpgradeBoost(b.playerId, 400.0);
+          }
+
           if (b.playerId == config.localPlayerId) {
+            final banner = switch (done) {
+              UpgradeType.ageClassical => '¡EDAD CLÁSICA ALCANZADA!',
+              UpgradeType.ageMythic => '¡EDAD MÍTICA ALCANZADA!',
+              _ => '¡${kUpgradeSpecs[done]!.nameEs}!',
+            };
             effects.add(VisualEffect(
               kind: VfxKind.floatingText,
               x: b.centerX,
               y: b.centerY - 0.8,
               colorArgb: 0xFFFFD54F,
-              maxAge: 1.6,
-              text: '¡${kUpgradeSpecs[done]!.nameEs}!',
+              maxAge: 2.0,
+              text: banner,
             ));
-            _queueLocalSound(b.playerId, SoundCue.buildDone);
+            if (done != UpgradeType.ageClassical &&
+                done != UpgradeType.ageMythic) {
+              _queueLocalSound(b.playerId, SoundCue.buildDone);
+            }
           }
         }
       }
 
-      // 3. Automated Tower & Town Center arrows
+      // 3. Automated Tower & Town Center arrows (scaled with Tower Upgrades!)
       if (b.spec.attack > 0) {
         if (b.attackCooldownTimer > 0) {
           b.attackCooldownTimer -= dt;
         } else {
-          final range = b.spec.attackRange + player.rangedRangeBonus;
+          final isTower = b.type == BuildingType.tower;
+          final range = b.spec.attackRange +
+              (isTower ? player.towerRangeBonus : player.rangedRangeBonus);
           final target =
               findClosestEnemyUnit(b.playerId, b.centerX, b.centerY, range);
           if (target != null) {
-            b.attackCooldownTimer = b.spec.attackCooldown;
+            b.attackCooldownTimer = b.spec.attackCooldown *
+                (isTower ? player.towerCooldownMultiplier : 1.0);
             final hasFire =
-                player.completedUpgrades.contains(UpgradeType.fireArrows);
+                player.completedUpgrades.contains(UpgradeType.fireArrows) ||
+                    (isTower && player.towerLevel >= 2);
+            final dmg = b.spec.attack +
+                (isTower ? player.towerAttackBonus : player.rangedAttackBonus);
             projectiles.add(ProjectileEntity(
               id: _nextEntityId++,
               ownerPlayerId: b.playerId,
@@ -578,8 +644,8 @@ class RtsSimulation {
               targetY: target.y,
               targetUnitId: target.id,
               targetBuildingId: -1,
-              damage: b.spec.attack + player.rangedAttackBonus,
-              duration: 0.32,
+              damage: dmg,
+              duration: 0.30,
             ));
             if (isVisibleToTeam(localTeam, b.centerX, b.centerY)) {
               pendingSounds.add(SoundCue.arrow);
@@ -748,8 +814,7 @@ class RtsSimulation {
   void _stepVillagerBuild(UnitEntity u, double dt) {
     final b = findBuildingById(u.buildTargetId);
     if (b == null || !b.isAlive || (b.isComplete && b.hp >= b.maxHp)) {
-      u.buildTargetId = -1;
-      u.animState = UnitAnimState.idle;
+      _assignNextPendingConstruction(u);
       return;
     }
     final dist = _distance(u.x, u.y, b.centerX, b.centerY);
@@ -775,8 +840,6 @@ class RtsSimulation {
         b.isComplete = true;
         b.hp = b.maxHp;
         players[b.playerId]?.score += 40;
-        u.buildTargetId = -1;
-        u.animState = UnitAnimState.idle;
         _queueLocalSound(b.playerId, SoundCue.buildDone);
         if (b.playerId == config.localPlayerId) {
           effects.add(VisualEffect(
@@ -788,14 +851,59 @@ class RtsSimulation {
             text: '${b.spec.nameEs} listo',
           ));
         }
+        // Automatically continue constructing any other pending building nearby!
+        _assignNextPendingConstruction(u);
       }
     } else {
       // Repair existing building
       b.hp = math.min(b.maxHp, b.hp + 25.0 * dt);
       if (b.hp >= b.maxHp) {
-        u.buildTargetId = -1;
-        u.animState = UnitAnimState.idle;
+        _assignNextPendingConstruction(u);
       }
+    }
+  }
+
+  void _assignNextPendingConstruction(UnitEntity u) {
+    BuildingEntity? nextSite;
+    double bestDistSq = 18.0 * 18.0;
+    for (final other in buildings) {
+      if (other.playerId != u.playerId || !other.isAlive || other.isComplete) {
+        continue;
+      }
+      final dSq = _distanceSq(u.x, u.y, other.centerX, other.centerY);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        nextSite = other;
+      }
+    }
+    if (nextSite != null) {
+      u.buildTargetId = nextSite.id;
+      u.path = map.findPath(u.x, u.y, nextSite.centerX, nextSite.centerY);
+      u.pathIndex = 0;
+    } else {
+      u.buildTargetId = -1;
+      u.path = [];
+      u.pathIndex = 0;
+      u.animState = UnitAnimState.idle;
+    }
+  }
+
+  void _applyBuildingHpBoost(int playerId, double factor) {
+    for (final b in buildings) {
+      if (b.playerId != playerId || !b.isAlive) continue;
+      final added = b.maxHp * (factor - 1.0);
+      b.maxHp += added;
+      b.hp = math.min(b.maxHp, b.hp + added);
+    }
+  }
+
+  void _applyTowerUpgradeBoost(int playerId, double bonusHp) {
+    for (final b in buildings) {
+      if (b.playerId != playerId || !b.isAlive || b.type != BuildingType.tower) {
+        continue;
+      }
+      b.maxHp += bonusHp;
+      b.hp = math.min(b.maxHp, b.hp + bonusHp);
     }
   }
 
