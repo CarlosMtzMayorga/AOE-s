@@ -304,6 +304,12 @@ class PlayerRuntimeState {
   bool defeated = false;
   int score = 0;
 
+  // Under-attack distress call for idle military auto-defense
+  int lastAttackAlertTick = -9999;
+  double lastAttackAlertX = 0.0;
+  double lastAttackAlertY = 0.0;
+  int lastAttackAlertAttackerId = -1;
+
   PlayerRuntimeState({
     required this.config,
     required this.resources,

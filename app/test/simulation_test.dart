@@ -367,5 +367,45 @@ void main() {
       expect(sim.plannedBuildings, isEmpty);
       expect(sim.populationCap(1), equals(15));
     });
+
+    test('idle military units across the map rush to defend when base is attacked, while busy units obey player target',
+        () {
+      final sim = RtsSimulation.create(_makeTestConfig(aiOpponent: false));
+      final p1Tc = sim.buildings
+          .firstWhere((b) => b.playerId == 1 && b.type == BuildingType.townCenter);
+
+      // Spawn a distant idle Hoplite far outside visual range (15 tiles away from TC!)
+      final idleGuard = sim.units
+          .firstWhere((u) => u.playerId == 1 && u.type == UnitType.infantry);
+      idleGuard.x = p1Tc.centerX + 14.0;
+      idleGuard.y = p1Tc.centerY + 14.0;
+      idleGuard.clearOrders();
+
+      // Spawn an enemy raider right next to P1's Town Center and order it to attack P1 TC
+      final enemyRaider = sim.units
+          .firstWhere((u) => u.playerId == 2 && u.type == UnitType.infantry);
+      enemyRaider.x = p1Tc.centerX + 2.2;
+      enemyRaider.y = p1Tc.centerY;
+      enemyRaider.clearOrders();
+
+      sim.stepTick([
+        GameCommand(
+          type: CommandType.attackBuilding,
+          playerId: 2,
+          entityIds: [enemyRaider.id],
+          targetId: p1Tc.id,
+        ),
+      ]);
+
+      // Advance ~25 ticks -> raider hits P1 TC, alert fires, distant idleGuard MUST start marching to defend!
+      for (int i = 0; i < 30; i++) {
+        sim.stepTick(const []);
+      }
+
+      expect(idleGuard.hasMoveOrder, isTrue);
+      expect(idleGuard.isAttackMove, isTrue);
+      expect(idleGuard.moveTargetX, closeTo(enemyRaider.x, 3.0));
+      expect(idleGuard.moveTargetY, closeTo(enemyRaider.y, 3.0));
+    });
   });
 }

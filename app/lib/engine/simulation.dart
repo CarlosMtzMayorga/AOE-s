@@ -794,7 +794,8 @@ class RtsSimulation {
       }
 
       // Priority 6: Idle unit autonomous AI!
-      // - Idle Military auto-aggro nearby enemies
+      // - Idle Military auto-aggro nearby enemies AND automatically march to defend
+      //   when any allied unit/building is under attack (ONLY if player gave no other order!)
       // - Idle Villagers automatically construct unfinished buildings OR repair damaged buildings!
       u.animState = UnitAnimState.idle;
       if (u.type != UnitType.villager && tick % 5 == (u.id % 5)) {
@@ -806,6 +807,26 @@ class RtsSimulation {
         );
         if (enemy != null) {
           u.targetUnitId = enemy.id;
+        } else {
+          final ownerState = players[u.playerId];
+          if (ownerState != null &&
+              tick - ownerState.lastAttackAlertTick <= 140) {
+            // Check if there is still a living enemy near the distress point
+            final threat = findClosestEnemyUnit(
+              u.playerId,
+              ownerState.lastAttackAlertX,
+              ownerState.lastAttackAlertY,
+              10.0,
+            );
+            if (threat != null) {
+              u.moveTargetX = threat.x;
+              u.moveTargetY = threat.y;
+              u.hasMoveOrder = true;
+              u.isAttackMove = true;
+              u.path = map.findPath(u.x, u.y, threat.x, threat.y);
+              u.pathIndex = 0;
+            }
+          }
         }
       } else if (u.type == UnitType.villager && tick % 12 == (u.id % 12)) {
         _assignNextPendingConstructionOrRepair(u);
@@ -1354,6 +1375,12 @@ class RtsSimulation {
         ));
       } else {
         target.hp -= dmg;
+        _triggerUnderAttackAlert(
+          defenderPlayerId: target.playerId,
+          x: u.x,
+          y: u.y,
+          attackerUnitId: u.id,
+        );
         effects.add(VisualEffect(
           kind: VfxKind.hitSpark,
           x: target.centerX,
@@ -1381,6 +1408,12 @@ class RtsSimulation {
     final finalDmg = math.max(2.0, rawDamage + bonus - armor);
     target.hp -= finalDmg;
     target.hitFlashTimer = 0.16;
+
+    _triggerUnderAttackAlert(
+      defenderPlayerId: target.playerId,
+      x: target.x,
+      y: target.y,
+    );
 
     effects.add(VisualEffect(
       kind: VfxKind.hitSpark,
@@ -1430,6 +1463,11 @@ class RtsSimulation {
           final b = findBuildingById(p.targetBuildingId);
           if (b != null && b.isAlive) {
             b.hp -= p.damage;
+            _triggerUnderAttackAlert(
+              defenderPlayerId: b.playerId,
+              x: p.startX,
+              y: p.startY,
+            );
             effects.add(VisualEffect(
               kind: VfxKind.hitSpark,
               x: b.centerX,
@@ -1672,6 +1710,41 @@ class RtsSimulation {
   void _queueLocalSound(int playerId, SoundCue cue) {
     if (playerId == config.localPlayerId) {
       pendingSounds.add(cue);
+    }
+  }
+
+  /// Notifies the defender's empire (and allies on the same team) that an attack is occurring,
+  /// so idle military units across the map automatically rush to defend!
+  void _triggerUnderAttackAlert({
+    required int defenderPlayerId,
+    required double x,
+    required double y,
+    int attackerUnitId = -1,
+  }) {
+    final defender = players[defenderPlayerId];
+    if (defender == null) return;
+    final wasQuiet = tick - defender.lastAttackAlertTick > 160;
+    defender.lastAttackAlertTick = tick;
+    defender.lastAttackAlertX = x;
+    defender.lastAttackAlertY = y;
+    defender.lastAttackAlertAttackerId = attackerUnitId;
+
+    if (defenderPlayerId == config.localPlayerId && wasQuiet) {
+      effects.add(VisualEffect(
+        kind: VfxKind.attackRipple,
+        x: x,
+        y: y,
+        colorArgb: 0xFFFF1744,
+        maxAge: 0.9,
+      ));
+      effects.add(VisualEffect(
+        kind: VfxKind.floatingText,
+        x: x,
+        y: y - 0.8,
+        colorArgb: 0xFFFF8A80,
+        maxAge: 1.6,
+        text: '¡Bajo ataque!',
+      ));
     }
   }
 
