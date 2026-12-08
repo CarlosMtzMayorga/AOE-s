@@ -60,13 +60,13 @@ class _GameScreenState extends State<GameScreen>
   Duration _lastFrameTime = Duration.zero;
   double _simAccumulator = 0.0;
 
-  // Multi-touch pan / zoom / 90° isometric snap orbit + marquee box
+  // Multi-touch pan / zoom / smooth 360° orbit + marquee box
   int _activePointers = 0;
   double _scaleStartZoom = 1.0;
-  double _twistStepAnchor = 0.0;
+  double _scaleStartYaw = 0.0;
+  int _orbitSpinDir = 0; // -1 left, +1 right while holding button or Q/E
   Offset? _lastFocalPoint;
   double? _lastRightDragX;
-  double _rightDragAccum = 0.0;
   bool _isBoxSelecting = false;
   Offset? _boxStart;
   Rect? _selectionBox;
@@ -157,7 +157,12 @@ class _GameScreenState extends State<GameScreen>
     _animClock += dt;
     _simAccumulator += dt;
 
-    _camera.tickSmoothOrbit(dt, _viewportSize);
+    // Smooth continuous 360° camera orbit (hold button / Q / E / smooth ease)
+    if (_orbitSpinDir != 0) {
+      _camera.setYawImmediate(_camera.yaw + _orbitSpinDir * 1.65 * dt, _viewportSize);
+    } else {
+      _camera.tickSmoothOrbit(dt, _viewportSize);
+    }
 
     if (!widget.transport.isMultiplayer) {
       final offline = widget.transport as OfflineSessionTransport;
@@ -278,13 +283,13 @@ class _GameScreenState extends State<GameScreen>
   void _nudgeOrbitCamera(int dir) {
     SoundManager.instance.play(SoundCue.uiClick);
     setState(() {
-      _camera.stepCardinal90Immediate(dir, _viewportSize);
+      _camera.nudgeOrbit(dir * math.pi / 6); // smooth 30° animated 360° orbit
     });
   }
 
   void _resetCameraNorth() {
     SoundManager.instance.play(SoundCue.uiClick);
-    setState(() => _camera.resetNorthImmediate(_viewportSize));
+    setState(() => _camera.resetNorth());
   }
 
   // ==================== TOUCH INPUT HANDLING ====================
@@ -501,7 +506,7 @@ class _GameScreenState extends State<GameScreen>
 
   void _handleScaleStart(ScaleStartDetails details) {
     _scaleStartZoom = _camera.zoom;
-    _twistStepAnchor = 0.0;
+    _scaleStartYaw = _camera.yaw;
     _lastFocalPoint = details.localFocalPoint;
   }
 
@@ -522,12 +527,9 @@ class _GameScreenState extends State<GameScreen>
     }
 
     if (details.pointerCount >= 2) {
-      // Pinch-to-zoom + 2-finger 90° cardinal twist + 2-finger pan!
-      final twistDelta = details.rotation - _twistStepAnchor;
-      if (twistDelta.abs() > 0.48) {
-        final dir = twistDelta > 0 ? 1 : -1;
-        _twistStepAnchor = details.rotation;
-        _camera.stepCardinal90Immediate(dir, _viewportSize);
+      // Pinch-to-zoom + 2-finger smooth continuous 360° twist orbit + 2-finger pan!
+      if (details.rotation.abs() > 0.06) {
+        _camera.setYawImmediate(_scaleStartYaw + details.rotation, _viewportSize);
       }
       final targetZoom = _scaleStartZoom * details.scale;
       _camera.zoomAround(targetZoom, details.localFocalPoint, _viewportSize);
@@ -546,7 +548,6 @@ class _GameScreenState extends State<GameScreen>
 
   void _handleScaleEnd(ScaleEndDetails details) {
     _lastFocalPoint = null;
-    _twistStepAnchor = 0.0;
   }
 
   UnitEntity? _hitTestUnit(Offset screenPos) {
@@ -739,10 +740,10 @@ class _GameScreenState extends State<GameScreen>
         if (!_chatOpen) {
           if (event is KeyDownEvent) {
             if (event.logicalKey == LogicalKeyboardKey.keyQ) {
-              _nudgeOrbitCamera(-1);
+              _orbitSpinDir = -1;
               return KeyEventResult.handled;
             } else if (event.logicalKey == LogicalKeyboardKey.keyE) {
-              _nudgeOrbitCamera(1);
+              _orbitSpinDir = 1;
               return KeyEventResult.handled;
             } else if (event.logicalKey == LogicalKeyboardKey.keyR) {
               _resetCameraNorth();
@@ -753,6 +754,12 @@ class _GameScreenState extends State<GameScreen>
                 _placementMode = null;
                 _placementTile = null;
               });
+              return KeyEventResult.handled;
+            }
+          } else if (event is KeyUpEvent) {
+            if (event.logicalKey == LogicalKeyboardKey.keyQ ||
+                event.logicalKey == LogicalKeyboardKey.keyE) {
+              _orbitSpinDir = 0;
               return KeyEventResult.handled;
             }
           }
@@ -784,7 +791,6 @@ class _GameScreenState extends State<GameScreen>
                     _activePointers++;
                     if (e.buttons == kSecondaryMouseButton) {
                       _lastRightDragX = e.localPosition.dx;
-                      _rightDragAccum = 0.0;
                     }
                   },
                   onPointerMove: (e) {
@@ -792,23 +798,21 @@ class _GameScreenState extends State<GameScreen>
                         _lastRightDragX != null) {
                       final dx = e.localPosition.dx - _lastRightDragX!;
                       _lastRightDragX = e.localPosition.dx;
-                      _rightDragAccum += dx;
-                      if (_rightDragAccum.abs() >= 70.0) {
-                        final dir = _rightDragAccum > 0 ? 1 : -1;
-                        _rightDragAccum = 0.0;
-                        _nudgeOrbitCamera(dir);
-                      }
+                      setState(() {
+                        _camera.setYawImmediate(
+                          _camera.yaw + dx * 0.0085,
+                          _viewportSize,
+                        );
+                      });
                     }
                   },
                   onPointerUp: (_) {
                     _activePointers = math.max(0, _activePointers - 1);
                     _lastRightDragX = null;
-                    _rightDragAccum = 0.0;
                   },
                   onPointerCancel: (_) {
                     _activePointers = math.max(0, _activePointers - 1);
                     _lastRightDragX = null;
-                    _rightDragAccum = 0.0;
                   },
                   onPointerSignal: (event) {
                     if (event is PointerScrollEvent) {
@@ -1235,12 +1239,13 @@ class _GameScreenState extends State<GameScreen>
                 ),
               ),
               const SizedBox(width: 10),
-              // Crisp Instant 90° Isometric Camera Cuts (Q / E / buttons, tap compass = North!)
-              InkWell(
+              // Smooth Continuous 360° Orbit Controls (tap = smooth 30°, hold = free spin, tap compass = North!)
+              GestureDetector(
                 onTap: () => _nudgeOrbitCamera(-1),
-                borderRadius: BorderRadius.circular(6),
+                onLongPressStart: (_) => _orbitSpinDir = -1,
+                onLongPressEnd: (_) => _orbitSpinDir = 0,
                 child: const Tooltip(
-                  message: 'Girar cámara 90° izquierda (Q)',
+                  message: 'Toca o mantén para girar suave izquierda (Q)',
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 2),
                     child: Icon(
@@ -1269,11 +1274,12 @@ class _GameScreenState extends State<GameScreen>
                   ),
                 ),
               ),
-              InkWell(
+              GestureDetector(
                 onTap: () => _nudgeOrbitCamera(1),
-                borderRadius: BorderRadius.circular(6),
+                onLongPressStart: (_) => _orbitSpinDir = 1,
+                onLongPressEnd: (_) => _orbitSpinDir = 0,
                 child: const Tooltip(
-                  message: 'Girar cámara 90° derecha (E)',
+                  message: 'Toca o mantén para girar suave derecha (E)',
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 2),
                     child: Icon(

@@ -19,6 +19,8 @@ import 'unit_painter.dart';
 
 enum _WallDir { north, east, south, west }
 
+enum _RoofStyle { flat, pyramid, gableX, battlements }
+
 class IsoWorldPainter extends CustomPainter {
   final RtsSimulation sim;
   final IsoCamera camera;
@@ -563,58 +565,7 @@ class IsoWorldPainter extends CustomPainter {
     }
   }
 
-  // ==================== 3D SPRITE & TEXTURED BUILDINGS ====================
-
-  /// Current 90° camera quadrant (0=N/SE-front, 1=E/SW-front, 2=S/NW-front, 3=W/NE-front).
-  int get _cameraQuadrant {
-    const twoPi = math.pi * 2;
-    final norm = ((camera.yaw % twoPi) + twoPi) % twoPi;
-    return (norm / (math.pi * 0.5)).round() & 3;
-  }
-
-  ({ui.Image? img, bool flipX}) _buildingSpriteFor(
-    BuildingType type,
-    AgeLevel age,
-    int towerLevel,
-    GameTextures tex,
-    int viewQuad,
-  ) {
-    final mirrorAlt = viewQuad == 1 || viewQuad == 2;
-    return switch (type) {
-      BuildingType.townCenter => switch (age) {
-          AgeLevel.archaic => (img: tex.tcArchaicAngles[viewQuad], flipX: false),
-          AgeLevel.classical => (img: tex.tcClassicalAngles[viewQuad], flipX: false),
-          AgeLevel.mythic => (img: tex.tcCastle, flipX: mirrorAlt),
-        },
-      BuildingType.house => age == AgeLevel.archaic
-          ? (img: tex.houseAngles[viewQuad], flipX: false)
-          : (img: tex.houseUpgAngles[viewQuad], flipX: false),
-      BuildingType.barracks => (img: tex.barracksSprite, flipX: mirrorAlt),
-      BuildingType.archeryRange => (img: tex.archerySprite, flipX: mirrorAlt),
-      BuildingType.blacksmith => (img: tex.blacksmithSprite, flipX: mirrorAlt),
-      BuildingType.tower => (
-          img: towerLevel >= 1 ? tex.towerStoneSprite : tex.towerWoodSprite,
-          flipX: mirrorAlt,
-        ),
-      BuildingType.wall => (img: null, flipX: false),
-    };
-  }
-
-  double _buildingSpriteWidthScale(BuildingType type, AgeLevel age) {
-    return switch (type) {
-      BuildingType.townCenter => switch (age) {
-          AgeLevel.archaic => 0.94,
-          AgeLevel.classical => 1.00,
-          AgeLevel.mythic => 1.06,
-        },
-      BuildingType.house => age == AgeLevel.archaic ? 0.88 : 0.92,
-      BuildingType.barracks => 1.02,
-      BuildingType.archeryRange => 1.02,
-      BuildingType.blacksmith => 0.96,
-      BuildingType.tower => 0.72,
-      BuildingType.wall => 1.0,
-    };
-  }
+  // ==================== TRUE 360° MULTI-PART 3D PBR BUILDINGS ====================
 
   void _drawChimneySmoke(
     Canvas canvas,
@@ -666,555 +617,44 @@ class IsoWorldPainter extends CustomPainter {
     }
   }
 
-  void _drawBuilding(
+  /// Renders a true 360° 3D world-space architectural prism (walls + roof/battlements)
+  /// with genuine backface culling, real PBR textures, and fixed directional lighting.
+  void _draw3dPrism(
     Canvas canvas,
-    Size size,
-    BuildingEntity b, {
-    required bool selected,
-    required bool dimmed,
+    Size size, {
+    required double x0,
+    required double y0,
+    required double x1,
+    required double y1,
+    required double z0,
+    required double wallH,
+    required double roofH,
+    required _RoofStyle roofStyle,
+    required double z,
+    ui.Image? wallTex,
+    required Color fallbackWall,
+    ui.Image? roofTex,
+    Color roofTint = const Color(0x00000000),
+    Color? corniceColor,
+    bool goldPilasters = false,
+    void Function(_WallDir dir, Offset a, Offset b, double h)? onWallFace,
   }) {
-    final owner = sim.players[b.playerId]!;
-    final palette =
-        kPlayerColors[owner.config.colorIndex % kPlayerColors.length];
-    final teamColor = Color(palette.primaryArgb);
-    final teamAccent = Color(palette.accentArgb);
-    final tex = GameTextures.instance;
-    final z = camera.zoom;
+    final baseCorners = _worldCorners(x0, y0, x1, y1, size);
+    final bc = baseCorners.map((p) => Offset(p.dx, p.dy - z0)).toList();
+    final rc = bc.map((p) => Offset(p.dx, p.dy - wallH)).toList();
+    final span = math.max(x1 - x0, y1 - y0).clamp(0.4, 4.0);
 
-    // 4 WORLD-FIXED corners in clockwise order: [0]=NW, [1]=NE, [2]=SE, [3]=SW
-    final c = _worldCorners(
-      b.tileX.toDouble(),
-      b.tileY.toDouble(),
-      (b.tileX + b.tileSize).toDouble(),
-      (b.tileY + b.tileSize).toDouble(),
-      size,
-    );
-    final center = Offset(
-      (c[0].dx + c[1].dx + c[2].dx + c[3].dx) * 0.25,
-      (c[0].dy + c[1].dy + c[2].dy + c[3].dy) * 0.25,
-    );
-
-    final basePath = Path()
-      ..moveTo(c[0].dx, c[0].dy)
-      ..lineTo(c[1].dx, c[1].dy)
-      ..lineTo(c[2].dx, c[2].dy)
-      ..lineTo(c[3].dx, c[3].dy)
-      ..close();
-
-    final towerLv = b.type == BuildingType.tower ? owner.towerLevel : 0;
-    final viewQuad = _cameraQuadrant;
-    final spritePick = _buildingSpriteFor(b.type, owner.age, towerLv, tex, viewQuad);
-    final buildingImg = spritePick.img;
-
-    // ===== PHOTOREALISTIC 3D ISOMETRIC BUILDING SPRITE PATH =====
-    if (buildingImg != null) {
-      final footBottom = math.max(
-        math.max(c[0].dy, c[1].dy),
-        math.max(c[2].dy, c[3].dy),
-      );
-      final footSpanW = (b.tileSize * 64.0) * z;
-      final drawW = footSpanW * _buildingSpriteWidthScale(b.type, owner.age);
-      final drawH = drawW * (buildingImg.height / buildingImg.width);
-      final spriteBottom = footBottom + (b.type == BuildingType.tower ? 2.5 * z : 2.0 * z);
-      final dst = Rect.fromLTWH(
-        center.dx - drawW * 0.5,
-        spriteBottom - drawH,
-        drawW,
-        drawH,
-      );
-      final src = Rect.fromLTWH(
-        0,
-        0,
-        buildingImg.width.toDouble(),
-        buildingImg.height.toDouble(),
-      );
-
-      final isTraining = b.isComplete && b.trainQueue.isNotEmpty;
-      final isResearching = b.isComplete && b.activeResearch != null;
-      final isWorking = isTraining || isResearching;
-
-      // Grounding courtyard shadow & subtle team-colored footprint rim
-      canvas.drawPath(
-        basePath.shift(Offset(4 * z, 4 * z)),
-        Paint()..color = const Color(0x4A0C0F08),
-      );
-      if (!b.isComplete) {
-        // Packed earth construction foundation pad
-        canvas.drawPath(
-          basePath,
-          Paint()..color = const Color(0x777A6243),
-        );
-      } else {
-        // Soft natural earth/cobble grounding blend under the 3D building
-        canvas.drawPath(
-          basePath,
-          Paint()..color = const Color(0x28382F22),
-        );
-      }
-
-      // Warm glowing hearth/courtyard aura when actively training units or researching!
-      if (isWorking && !dimmed) {
-        final workPulse = 0.55 + 0.45 * math.sin(animClock * 5.2 + b.id);
-        final auraColor = isResearching
-            ? const Color(0xFFFFD54F)
-            : const Color(0xFFFFB74D);
-        canvas.drawPath(
-          basePath,
-          Paint()..color = auraColor.withValues(alpha: 0.14 + 0.12 * workPulse),
-        );
-      }
-
-      canvas.drawPath(
-        basePath,
-        Paint()
-          ..color = selected
-              ? const Color(0xFF69F0AE)
-              : (isWorking && !dimmed
-                  ? const Color(0xBBFFD54F)
-                  : teamColor.withValues(alpha: 0.44))
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = selected ? 2.8 : (isWorking ? 1.9 : 1.4),
-      );
-
-      // Paint 3D building sprite (with construction clip-rise, 4-angle orientation & working breathing!)
-      final imgPaint = Paint()..filterQuality = FilterQuality.medium;
-      if (dimmed) {
-        imgPaint.colorFilter = const ColorFilter.mode(
-          Color(0x6B0B101C),
-          BlendMode.srcATop,
-        );
-      } else if (owner.age == AgeLevel.mythic &&
-          b.type != BuildingType.house) {
-        // Subtle sunlit golden mythic sheen in Age III
-        imgPaint.colorFilter = const ColorFilter.mode(
-          Color(0x16FFD54F),
-          BlendMode.srcATop,
-        );
-      }
-
-      // Subtle animated working squash-and-stretch while producing villagers/soldiers or researching!
-      double workScaleX = 1.0;
-      double workScaleY = 1.0;
-      if (isWorking && !dimmed) {
-        final beat = math.sin(animClock * 6.8 + b.id * 0.9);
-        workScaleY = 1.0 + 0.017 * beat;
-        workScaleX = 1.0 - 0.010 * beat;
-      }
-
-      void paintBuildingImg() {
-        canvas.save();
-        canvas.translate(center.dx, spriteBottom);
-        canvas.scale(
-          (spritePick.flipX ? -1.0 : 1.0) * workScaleX,
-          workScaleY,
-        );
-        canvas.translate(-center.dx, -spriteBottom);
-        canvas.drawImageRect(buildingImg, src, dst, imgPaint);
-        canvas.restore();
-      }
-
-      if (!b.isComplete) {
-        final rise = (0.20 + 0.80 * b.buildProgress).clamp(0.20, 1.0);
-        final visibleTop = dst.bottom - drawH * rise;
-        canvas.save();
-        canvas.clipRect(
-          Rect.fromLTRB(dst.left - 4, visibleTop, dst.right + 4, dst.bottom + 4),
-        );
-        paintBuildingImg();
-        canvas.restore();
-
-        // Timber construction scaffolding poles & crossbars around footprint
-        final scafPaint = Paint()
-          ..color = const Color(0xFF795548)
-          ..strokeWidth = 2.0 * z;
-        final scafH = drawH * 0.48;
-        for (final corner in c) {
-          canvas.drawLine(
-            corner,
-            Offset(corner.dx, corner.dy - scafH),
-            scafPaint,
-          );
-        }
-        canvas.drawLine(
-          Offset(c[3].dx, c[3].dy - scafH * 0.6),
-          Offset(c[2].dx, c[2].dy - scafH * 0.6),
-          scafPaint..strokeWidth = 1.4 * z,
-        );
-        // Active building dust/hammer sparks
-        if (!dimmed) {
-          _drawWorkingSparks(
-            canvas,
-            Offset(center.dx, visibleTop + 8 * z),
-            z,
-            b.id,
-            sparkColor: const Color(0xFFFFE082),
-            count: 3,
-            spreadX: drawW * 0.25,
-            height: 16.0,
-          );
-        }
-      } else {
-        paintBuildingImg();
-      }
-
-      // ===== LIVING BUILDING ANIMATIONS, SMOKE, LANTERN GLOW & BANNERS =====
-      final topAnchor = Offset(center.dx, dst.top + drawH * 0.10);
-      if (b.isComplete && !dimmed) {
-        if (b.type == BuildingType.tower && towerLv >= 2) {
-          _drawFlameBrazier(
-            canvas,
-            Offset(center.dx, dst.top + 3 * z),
-            z * 1.25,
-            b.id,
-          );
-          _drawBanner(
-            canvas,
-            Offset(center.dx + 10 * z, dst.top + 14 * z),
-            z * 0.85,
-            teamColor,
-            teamAccent,
-          );
-        } else if (b.type == BuildingType.townCenter) {
-          // Animated waving faction banner at the crown of the Town Center
-          _drawBanner(
-            canvas,
-            Offset(center.dx, dst.top + 4 * z),
-            z * 1.15,
-            teamColor,
-            teamAccent,
-          );
-
-          // Living chimney smoke rising from Town Center (boosted when training villagers!)
-          final chimOffsetX = switch (viewQuad) {
-            0 => drawW * 0.18,
-            1 => drawW * 0.24,
-            2 => -drawW * 0.08,
-            _ => -drawW * 0.24,
-          };
-          _drawChimneySmoke(
-            canvas,
-            Offset(center.dx + chimOffsetX, dst.top + drawH * 0.20),
-            z,
-            b.id,
-            active: isWorking,
-            puffs: isWorking ? 4 : 2,
-          );
-
-          // Warm doorway/courtyard lantern glow + rising golden craft sparks when training Villagers!
-          if (isWorking) {
-            final doorGlow = 0.65 + 0.35 * math.sin(animClock * 7.0 + b.id);
-            final doorPos = Offset(
-              center.dx + (viewQuad == 1 ? -drawW * 0.14 : drawW * 0.10),
-              footBottom - drawH * 0.22,
-            );
-            canvas.drawCircle(
-              doorPos,
-              (16.0 * doorGlow) * z,
-              Paint()
-                ..color = const Color(0x55FFB300)
-                ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8),
-            );
-            _drawWorkingSparks(
-              canvas,
-              doorPos,
-              z,
-              b.id,
-              sparkColor: isResearching
-                  ? const Color(0xFFFFF176)
-                  : const Color(0xFFFFD54F),
-              count: isResearching ? 7 : 5,
-              spreadX: drawW * 0.24,
-              height: drawH * 0.55,
-            );
-          }
-
-          // Shimmering golden Age-Advance Pillar of Light while researching next Age!
-          if (isResearching) {
-            final beamPulse = 0.6 + 0.4 * math.sin(animClock * 4.5);
-            final beamRect = Rect.fromLTRB(
-              center.dx - drawW * 0.26,
-              dst.top - 48 * z,
-              center.dx + drawW * 0.26,
-              footBottom - 8 * z,
-            );
-            canvas.drawRect(
-              beamRect,
-              Paint()
-                ..shader = ui.Gradient.linear(
-                  Offset(center.dx, beamRect.bottom),
-                  Offset(center.dx, beamRect.top),
-                  [
-                    Color.fromARGB((95 * beamPulse).round(), 255, 224, 102),
-                    Color.fromARGB((35 * beamPulse).round(), 255, 245, 157),
-                    const Color(0x00FFF59D),
-                  ],
-                  const [0.0, 0.55, 1.0],
-                ),
-            );
-          }
-
-          if (owner.age == AgeLevel.mythic) {
-            // Blazing golden Mythic Age braziers flanking the Castle entrance!
-            _drawFlameBrazier(
-              canvas,
-              Offset(center.dx - drawW * 0.19, footBottom - 16 * z),
-              z * 1.05,
-              b.id,
-            );
-            _drawFlameBrazier(
-              canvas,
-              Offset(center.dx + drawW * 0.19, footBottom - 16 * z),
-              z * 1.05,
-              b.id + 5,
-            );
-          }
-        } else if (b.type == BuildingType.barracks) {
-          _drawBanner(
-            canvas,
-            Offset(center.dx - drawW * 0.12, dst.top + 8 * z),
-            z * 0.95,
-            teamColor,
-            teamAccent,
-          );
-          if (isWorking) {
-            _drawWorkingSparks(
-              canvas,
-              Offset(center.dx, footBottom - drawH * 0.25),
-              z,
-              b.id,
-              sparkColor: const Color(0xFFFFCA28),
-              count: 4,
-              spreadX: drawW * 0.22,
-              height: 28.0,
-            );
-          }
-          if (owner.age == AgeLevel.mythic) {
-            _drawFlameBrazier(
-              canvas,
-              Offset(center.dx + drawW * 0.16, footBottom - 14 * z),
-              z * 0.9,
-              b.id + 3,
-            );
-          }
-        } else if (b.type == BuildingType.archeryRange) {
-          _drawBanner(
-            canvas,
-            Offset(center.dx, dst.top + 4 * z),
-            z * 0.9,
-            teamColor,
-            teamAccent,
-          );
-          if (isWorking) {
-            _drawWorkingSparks(
-              canvas,
-              Offset(center.dx, footBottom - drawH * 0.28),
-              z,
-              b.id,
-              sparkColor: const Color(0xFFAED581),
-              count: 4,
-              spreadX: drawW * 0.22,
-              height: 24.0,
-            );
-          }
-        } else if (b.type == BuildingType.tower) {
-          _drawBanner(
-            canvas,
-            Offset(center.dx, dst.top + 4 * z),
-            z * 0.9,
-            teamColor,
-            teamAccent,
-          );
-          // Warm watchfire ember atop watchtower
-          _drawFlameBrazier(
-            canvas,
-            Offset(center.dx - 7 * z, dst.top + 16 * z),
-            z * 0.58,
-            b.id,
-          );
-        } else if (b.type == BuildingType.blacksmith) {
-          _drawBanner(
-            canvas,
-            Offset(center.dx - drawW * 0.16, dst.top + 12 * z),
-            z * 0.8,
-            teamColor,
-            teamAccent,
-          );
-          // Continuous forge chimney smoke + glowing anvil sparks!
-          _drawChimneySmoke(
-            canvas,
-            Offset(
-              center.dx + (spritePick.flipX ? -drawW * 0.14 : drawW * 0.14),
-              dst.top + drawH * 0.18,
-            ),
-            z,
-            b.id,
-            active: true,
-            puffs: 3,
-          );
-          final anvilPos = Offset(
-            center.dx + (spritePick.flipX ? drawW * 0.08 : -drawW * 0.08),
-            footBottom - drawH * 0.24,
-          );
-          final forgeFlicker = 0.65 + 0.35 * math.sin(animClock * 9.5 + b.id);
-          canvas.drawCircle(
-            anvilPos,
-            10.5 * z * forgeFlicker,
-            Paint()
-              ..color = const Color(0x55FF6D00)
-              ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-          );
-          _drawWorkingSparks(
-            canvas,
-            anvilPos,
-            z,
-            b.id + 11,
-            sparkColor: const Color(0xFFFFAB40),
-            count: isWorking ? 6 : 3,
-            spreadX: 12.0,
-            height: 22.0,
-          );
-        } else if (b.type == BuildingType.house) {
-          // Small team-colored house pennant + cozy gentle hearth smoke
-          _drawBanner(
-            canvas,
-            Offset(center.dx, dst.top + 8 * z),
-            z * 0.72,
-            teamColor,
-            teamAccent,
-          );
-          _drawChimneySmoke(
-            canvas,
-            Offset(
-              center.dx + (viewQuad.isEven ? -drawW * 0.12 : drawW * 0.12),
-              dst.top + drawH * 0.14,
-            ),
-            z * 0.8,
-            b.id,
-            active: false,
-            puffs: 2,
-          );
-        }
-      }
-
-      // Construction / Training / Health bars positioned cleanly above the 3D sprite roof
-      final barY = (b.isComplete ? dst.top : topAnchor.dy) - 10 * z;
-      if (!b.isComplete) {
-        _drawProgressBar(
-          canvas,
-          Offset(center.dx, barY),
-          38 * z,
-          b.buildProgress,
-          const Color(0xFF40C4FF),
-        );
-      } else if (b.playerId == sim.config.localPlayerId &&
-          (b.trainQueue.isNotEmpty || b.activeResearch != null)) {
-        final prog = b.trainQueue.isNotEmpty
-            ? b.trainQueue.first.progress
-            : b.activeResearch!.progress;
-        _drawProgressBar(
-          canvas,
-          Offset(center.dx, barY - 8 * z),
-          36 * z,
-          prog,
-          const Color(0xFFFFD54F),
-        );
-      }
-
-      if (selected || b.hp < b.maxHp) {
-        _drawHealthBar(
-          canvas,
-          Offset(center.dx, barY),
-          42 * z,
-          (b.hp / b.maxHp).clamp(0.0, 1.0),
-          teamColor,
-        );
-      }
-      return;
-    }
-
-    // ===== CONNECTED 3D STONE/MARBLE WALLS & PROCEDURAL FALLBACK =====
-    canvas.drawPath(
-      basePath.shift(Offset(4 * z, 4 * z)),
-      Paint()..color = const Color(0x550E110C),
-    );
-    final padPaint = Paint();
-    if (tex.stoneWall != null) {
-      padPaint.shader = GameTextures.shaderFor(
-        tex.stoneWall!,
-        camera.terrainShaderMatrix(size, texelsPerTile: 36.0),
-      );
-    } else {
-      padPaint.color = const Color(0xFF9C8B6E);
-    }
-    canvas.drawPath(basePath, padPaint);
-    canvas.drawPath(basePath, Paint()..color = const Color(0x333A2E1E));
-    canvas.drawPath(
-      basePath,
-      Paint()
-        ..color = selected ? const Color(0xFF69F0AE) : const Color(0x774A3E2D)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = selected ? 2.8 : 1.1,
-    );
-
-    final hFactor = b.isComplete ? 1.0 : (0.25 + 0.75 * b.buildProgress);
-    final wallH = _buildingWallHeight(b.type, towerLevel: towerLv) * z * hFactor;
-
-    final inset = b.type == BuildingType.wall ? 0.08 : 0.14;
-    Offset lerpPt(Offset a, Offset target, double t) =>
-        Offset(a.dx + (target.dx - a.dx) * t, a.dy + (target.dy - a.dy) * t);
-
-    // World-fixed inset base corners: [0]=NW, [1]=NE, [2]=SE, [3]=SW
-    final ic = [
-      lerpPt(c[0], center, inset),
-      lerpPt(c[1], center, inset),
-      lerpPt(c[2], center, inset),
-      lerpPt(c[3], center, inset),
-    ];
-    final rc = ic.map((p) => Offset(p.dx, p.dy - wallH)).toList();
-    final roofCenter = Offset(center.dx, center.dy - wallH);
-
-    // Choose building wall texture evolving across Ages I (Arcaica) -> II (Clásica) -> III (Mítica)!
-    final ui.Image? wallTex = switch (b.type) {
-      BuildingType.townCenter =>
-        owner.age == AgeLevel.archaic ? tex.stoneWall : tex.marbleWall,
-      BuildingType.tower => (towerLv >= 2 || owner.age == AgeLevel.mythic)
-          ? tex.marbleWall
-          : tex.stoneWall,
-      BuildingType.wall =>
-        owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall,
-      BuildingType.barracks =>
-        owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall,
-      BuildingType.house ||
-      BuildingType.archeryRange ||
-      BuildingType.blacksmith =>
-        owner.age == AgeLevel.mythic
-            ? tex.marbleWall
-            : (owner.age == AgeLevel.classical
-                ? tex.stoneWall
-                : tex.plasterTimber),
-    };
-    final fallbackWallColor = switch (b.type) {
-      BuildingType.townCenter => const Color(0xFFEDE6D8),
-      BuildingType.tower || BuildingType.wall => const Color(0xFFB5AA98),
-      BuildingType.barracks => const Color(0xFFC8B9A0),
-      _ => const Color(0xFFDFCFB2),
-    };
-
-    // Define the 4 WORLD-FIXED walls:
-    // North: NW(0)->NE(1), normal (0,-1)
-    // East:  NE(1)->SE(2), normal (+1,0)
-    // South: SE(2)->SW(3), normal (0,+1)  <-- PERMANENT FRONT FACADE (door, pillars, shield, furnace)!
-    // West:  SW(3)->NW(0), normal (-1,0)
+    // 4 world-locked walls: N(0->1), E(1->2), S(2->3), W(3->0)
     final wallDefs = [
-      (dir: _WallDir.north, a: ic[0], b: ic[1], nx: 0.0, ny: -1.0),
-      (dir: _WallDir.east, a: ic[1], b: ic[2], nx: 1.0, ny: 0.0),
-      (dir: _WallDir.south, a: ic[2], b: ic[3], nx: 0.0, ny: 1.0),
-      (dir: _WallDir.west, a: ic[3], b: ic[0], nx: -1.0, ny: 0.0),
+      (dir: _WallDir.north, a: bc[0], b: bc[1], nx: 0.0, ny: -1.0),
+      (dir: _WallDir.east, a: bc[1], b: bc[2], nx: 1.0, ny: 0.0),
+      (dir: _WallDir.south, a: bc[2], b: bc[3], nx: 0.0, ny: 1.0),
+      (dir: _WallDir.west, a: bc[3], b: bc[0], nx: -1.0, ny: 0.0),
     ];
 
-    // True backface culling: ONLY draw walls whose world outward normal faces the camera!
     for (final w in wallDefs) {
       if (_faceFacing(w.nx, w.ny) <= 0.001) continue;
+      if (wallH <= 0.5) continue;
 
       final wallPath = Path()
         ..moveTo(w.a.dx, w.a.dy)
@@ -1232,11 +672,11 @@ class IsoWorldPainter extends CustomPainter {
             pB: w.b,
             wallH: wallH,
             zoom: z,
-            tileSpan: b.tileSize.toDouble(),
+            tileSpan: span,
           ),
         );
       } else {
-        wp.color = fallbackWallColor;
+        wp.color = fallbackWall;
       }
       canvas.drawPath(wallPath, wp);
 
@@ -1245,78 +685,446 @@ class IsoWorldPainter extends CustomPainter {
       if (shade < 0) {
         canvas.drawPath(
           wallPath,
-          Paint()..color = Colors.black.withValues(alpha: (-shade).clamp(0.0, 0.35)),
+          Paint()..color = Colors.black.withValues(alpha: (-shade).clamp(0.0, 0.36)),
+        );
+      } else if (shade > 0) {
+        canvas.drawPath(
+          wallPath,
+          Paint()..color = const Color(0xFFFFF5D6).withValues(alpha: (shade * 0.35).clamp(0.0, 0.12)),
         );
       }
 
-      // Crisp architectural mortar/corner trim
+      // Subtle architectural mortar/timber corner outline
       canvas.drawPath(
         wallPath,
         Paint()
-          ..color = const Color(0x663B2E22)
+          ..color = const Color(0x70261D15)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0 * z,
+          ..strokeWidth = 0.9 * z,
       );
 
-      // World-locked architectural facade details (NEVER jump walls when camera rotates!)
-      _drawWallFacadeDetails(
-        canvas,
-        b,
-        owner,
-        w.dir,
-        w.a,
-        w.b,
-        wallH,
-        z,
-        teamColor,
-      );
+      if (corniceColor != null) {
+        canvas.drawLine(
+          Offset(w.a.dx, w.a.dy - wallH + 1.2 * z),
+          Offset(w.b.dx, w.b.dy - wallH + 1.2 * z),
+          Paint()
+            ..color = corniceColor
+            ..strokeWidth = 2.0 * z,
+        );
+      }
+      if (goldPilasters) {
+        final pil = Paint()
+          ..color = const Color(0xFFD4A017)
+          ..strokeWidth = 2.0 * z;
+        final lBase = Offset.lerp(w.a, w.b, 0.05)!;
+        final rBase = Offset.lerp(w.a, w.b, 0.95)!;
+        canvas.drawLine(lBase, Offset(lBase.dx, lBase.dy - wallH), pil);
+        canvas.drawLine(rBase, Offset(rBase.dx, rBase.dy - wallH), pil);
+      }
+
+      onWallFace?.call(w.dir, w.a, w.b, wallH);
     }
 
-    // ==================== WORLD-FIXED TEXTURED 3D ROOFS ====================
-    if (b.type == BuildingType.wall) {
-      final topCap = Path()
+    // ===== TRUE 3D ROOFS =====
+    final roofCenter = Offset(
+      (rc[0].dx + rc[1].dx + rc[2].dx + rc[3].dx) * 0.25,
+      (rc[0].dy + rc[1].dy + rc[2].dy + rc[3].dy) * 0.25,
+    );
+
+    if (roofStyle == _RoofStyle.flat || roofStyle == _RoofStyle.battlements) {
+      final cap = Path()
         ..moveTo(rc[0].dx, rc[0].dy)
         ..lineTo(rc[1].dx, rc[1].dy)
         ..lineTo(rc[2].dx, rc[2].dy)
         ..lineTo(rc[3].dx, rc[3].dy)
         ..close();
-      final capPaint = Paint();
-      final wallCapTex =
-          owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall;
-      if (wallCapTex != null) {
-        capPaint.shader = GameTextures.shaderFor(
-          wallCapTex,
-          camera.terrainShaderMatrix(size, texelsPerTile: 36.0),
+      final cp = Paint();
+      if (wallTex != null) {
+        cp.shader = GameTextures.shaderFor(
+          wallTex,
+          camera.terrainShaderMatrix(size, texelsPerTile: 38.0),
         );
       } else {
-        capPaint.color = const Color(0xFFCFC4B2);
+        cp.color = fallbackWall;
       }
-      canvas.drawPath(topCap, capPaint);
-      // Age visual upgrade on Wall battlements: Timber -> Team Stone -> Gilded Imperial Gold!
-      canvas.drawRect(
-        Rect.fromCenter(
-          center: Offset(roofCenter.dx, roofCenter.dy - 3 * z),
-          width: (owner.age.index >= AgeLevel.classical.index ? 12 : 9) * z,
-          height: 5 * z,
-        ),
+      canvas.drawPath(cap, cp);
+      canvas.drawPath(cap, Paint()..color = const Color(0x24000000));
+      canvas.drawPath(
+        cap,
         Paint()
-          ..color = owner.age == AgeLevel.mythic
-              ? const Color(0xFFD4A017)
-              : (owner.age == AgeLevel.classical
-                  ? teamColor
-                  : const Color(0xFF795548)),
+          ..color = const Color(0x88322820)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.0 * z,
       );
-      if (owner.age == AgeLevel.mythic) {
-        canvas.drawCircle(
-          Offset(roofCenter.dx, roofCenter.dy - 6 * z),
-          2.6 * z,
-          Paint()..color = const Color(0xFFFFF59D),
+
+      if (roofStyle == _RoofStyle.battlements) {
+        // 3D crenelated corner merlons sorted back-to-front!
+        final merlonPts = [
+          (pt: rc[0], d: camera.depthOf(x0, y0)),
+          (pt: rc[1], d: camera.depthOf(x1, y0)),
+          (pt: rc[2], d: camera.depthOf(x1, y1)),
+          (pt: rc[3], d: camera.depthOf(x0, y1)),
+          (pt: Offset.lerp(rc[0], rc[1], 0.5)!, d: camera.depthOf((x0 + x1) * 0.5, y0)),
+          (pt: Offset.lerp(rc[1], rc[2], 0.5)!, d: camera.depthOf(x1, (y0 + y1) * 0.5)),
+          (pt: Offset.lerp(rc[2], rc[3], 0.5)!, d: camera.depthOf((x0 + x1) * 0.5, y1)),
+          (pt: Offset.lerp(rc[3], rc[0], 0.5)!, d: camera.depthOf(x0, (y0 + y1) * 0.5)),
+        ]..sort((a, b) => a.d.compareTo(b.d));
+        final merlonColor = corniceColor ?? const Color(0xFF9C9385);
+        for (final m in merlonPts) {
+          final rect = Rect.fromCenter(
+            center: Offset(m.pt.dx, m.pt.dy - 2.6 * z),
+            width: 5.2 * z,
+            height: 5.2 * z,
+          );
+          canvas.drawRect(rect, Paint()..color = merlonColor);
+          canvas.drawRect(
+            rect,
+            Paint()
+              ..color = const Color(0x882E261E)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 0.8 * z,
+          );
+        }
+      }
+    } else if (roofStyle == _RoofStyle.pyramid && roofH > 0.5) {
+      // Slight overhanging eaves for realistic medieval roofline!
+      final eaves = rc
+          .map((p) => Offset(
+                roofCenter.dx + (p.dx - roofCenter.dx) * 1.07,
+                roofCenter.dy + (p.dy - roofCenter.dy) * 1.07,
+              ))
+          .toList();
+      final apex = Offset(roofCenter.dx, roofCenter.dy - roofH);
+      final slopes = [
+        (dir: _WallDir.north, a: eaves[0], b: eaves[1], facing: _faceFacing(0, -1)),
+        (dir: _WallDir.east, a: eaves[1], b: eaves[2], facing: _faceFacing(1, 0)),
+        (dir: _WallDir.south, a: eaves[2], b: eaves[3], facing: _faceFacing(0, 1)),
+        (dir: _WallDir.west, a: eaves[3], b: eaves[0], facing: _faceFacing(-1, 0)),
+      ]..sort((x, y) => x.facing.compareTo(y.facing));
+
+      for (final sl in slopes) {
+        final slopePath = Path()
+          ..moveTo(sl.a.dx, sl.a.dy)
+          ..lineTo(sl.b.dx, sl.b.dy)
+          ..lineTo(apex.dx, apex.dy)
+          ..close();
+        final rp = Paint();
+        if (roofTex != null) {
+          rp.shader = GameTextures.shaderFor(
+            roofTex,
+            IsoCamera.wallShaderMatrix(
+              pA: sl.a,
+              pB: sl.b,
+              wallH: roofH,
+              zoom: z,
+              tileSpan: span,
+            ),
+          );
+        } else {
+          rp.color = const Color(0xFF6B4E38);
+        }
+        canvas.drawPath(slopePath, rp);
+        if (roofTint.a > 0) {
+          canvas.drawPath(slopePath, Paint()..color = roofTint);
+        }
+        final shade = _worldSunShade(sl.dir);
+        if (shade < 0) {
+          canvas.drawPath(
+            slopePath,
+            Paint()..color = Colors.black.withValues(alpha: (-shade).clamp(0.0, 0.36)),
+          );
+        }
+        canvas.drawLine(
+          sl.a,
+          apex,
+          Paint()
+            ..color = const Color(0x8824180E)
+            ..strokeWidth = 1.2 * z,
         );
       }
+    } else if (roofStyle == _RoofStyle.gableX && roofH > 0.5) {
+      // Authentic medieval A-frame pitched gable roof (ridge runs West <-> East)!
+      final eaves = rc
+          .map((p) => Offset(
+                roofCenter.dx + (p.dx - roofCenter.dx) * 1.07,
+                roofCenter.dy + (p.dy - roofCenter.dy) * 1.07,
+              ))
+          .toList();
+      final ridgeW = Offset(
+        (eaves[0].dx + eaves[3].dx) * 0.5,
+        (eaves[0].dy + eaves[3].dy) * 0.5 - roofH,
+      );
+      final ridgeE = Offset(
+        (eaves[1].dx + eaves[2].dx) * 0.5,
+        (eaves[1].dy + eaves[2].dy) * 0.5 - roofH,
+      );
+
+      final roofFaces = <({double facing, void Function() draw})>[
+        // West gable triangle (facing -x)
+        (
+          facing: _faceFacing(-1, 0),
+          draw: () {
+            final p = Path()
+              ..moveTo(rc[3].dx, rc[3].dy)
+              ..lineTo(rc[0].dx, rc[0].dy)
+              ..lineTo(ridgeW.dx, ridgeW.dy)
+              ..close();
+            final gp = Paint();
+            if (wallTex != null) {
+              gp.shader = GameTextures.shaderFor(
+                wallTex,
+                IsoCamera.wallShaderMatrix(
+                  pA: rc[3],
+                  pB: rc[0],
+                  wallH: roofH,
+                  zoom: z,
+                  tileSpan: span,
+                ),
+              );
+            } else {
+              gp.color = fallbackWall;
+            }
+            canvas.drawPath(p, gp);
+            canvas.drawPath(p, Paint()..color = const Color(0x361A120A));
+            canvas.drawPath(
+              p,
+              Paint()
+                ..color = const Color(0x99322114)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 1.4 * z,
+            );
+          }
+        ),
+        // East gable triangle (facing +x)
+        (
+          facing: _faceFacing(1, 0),
+          draw: () {
+            final p = Path()
+              ..moveTo(rc[1].dx, rc[1].dy)
+              ..lineTo(rc[2].dx, rc[2].dy)
+              ..lineTo(ridgeE.dx, ridgeE.dy)
+              ..close();
+            final gp = Paint();
+            if (wallTex != null) {
+              gp.shader = GameTextures.shaderFor(
+                wallTex,
+                IsoCamera.wallShaderMatrix(
+                  pA: rc[1],
+                  pB: rc[2],
+                  wallH: roofH,
+                  zoom: z,
+                  tileSpan: span,
+                ),
+              );
+            } else {
+              gp.color = fallbackWall;
+            }
+            canvas.drawPath(p, gp);
+            canvas.drawPath(p, Paint()..color = const Color(0x1E1A120A));
+            canvas.drawPath(
+              p,
+              Paint()
+                ..color = const Color(0x99322114)
+                ..style = PaintingStyle.stroke
+                ..strokeWidth = 1.4 * z,
+            );
+          }
+        ),
+        // North roof slope (facing -y)
+        (
+          facing: _faceFacing(0, -1),
+          draw: () {
+            final p = Path()
+              ..moveTo(eaves[0].dx, eaves[0].dy)
+              ..lineTo(eaves[1].dx, eaves[1].dy)
+              ..lineTo(ridgeE.dx, ridgeE.dy)
+              ..lineTo(ridgeW.dx, ridgeW.dy)
+              ..close();
+            final rp = Paint();
+            if (roofTex != null) {
+              rp.shader = GameTextures.shaderFor(
+                roofTex,
+                IsoCamera.wallShaderMatrix(
+                  pA: eaves[0],
+                  pB: eaves[1],
+                  wallH: roofH,
+                  zoom: z,
+                  tileSpan: span,
+                ),
+              );
+            } else {
+              rp.color = const Color(0xFF5D4030);
+            }
+            canvas.drawPath(p, rp);
+            if (roofTint.a > 0) canvas.drawPath(p, Paint()..color = roofTint);
+            canvas.drawPath(p, Paint()..color = const Color(0x30000000));
+            canvas.drawLine(
+              ridgeW,
+              ridgeE,
+              Paint()
+                ..color = const Color(0xAA2A1B10)
+                ..strokeWidth = 1.8 * z,
+            );
+          }
+        ),
+        // South roof slope (facing +y)
+        (
+          facing: _faceFacing(0, 1),
+          draw: () {
+            final p = Path()
+              ..moveTo(eaves[2].dx, eaves[2].dy)
+              ..lineTo(eaves[3].dx, eaves[3].dy)
+              ..lineTo(ridgeW.dx, ridgeW.dy)
+              ..lineTo(ridgeE.dx, ridgeE.dy)
+              ..close();
+            final rp = Paint();
+            if (roofTex != null) {
+              rp.shader = GameTextures.shaderFor(
+                roofTex,
+                IsoCamera.wallShaderMatrix(
+                  pA: eaves[2],
+                  pB: eaves[3],
+                  wallH: roofH,
+                  zoom: z,
+                  tileSpan: span,
+                ),
+              );
+            } else {
+              rp.color = const Color(0xFF6B4C38);
+            }
+            canvas.drawPath(p, rp);
+            if (roofTint.a > 0) canvas.drawPath(p, Paint()..color = roofTint);
+            canvas.drawLine(
+              ridgeW,
+              ridgeE,
+              Paint()
+                ..color = const Color(0xAA2A1B10)
+                ..strokeWidth = 1.8 * z,
+            );
+          }
+        ),
+      ]..sort((a, b) => a.facing.compareTo(b.facing));
+
+      for (final f in roofFaces) {
+        f.draw();
+      }
+    }
+  }
+
+  void _drawBuilding(
+    Canvas canvas,
+    Size size,
+    BuildingEntity b, {
+    required bool selected,
+    required bool dimmed,
+  }) {
+    final owner = sim.players[b.playerId]!;
+    final palette =
+        kPlayerColors[owner.config.colorIndex % kPlayerColors.length];
+    final teamColor = Color(palette.primaryArgb);
+    final teamAccent = Color(palette.accentArgb);
+    final tex = GameTextures.instance;
+    final z = camera.zoom;
+
+    final x0 = b.tileX.toDouble();
+    final y0 = b.tileY.toDouble();
+    final ts = b.tileSize.toDouble();
+    final x1 = x0 + ts;
+    final y1 = y0 + ts;
+
+    // 4 WORLD-FIXED corners in clockwise order: [0]=NW, [1]=NE, [2]=SE, [3]=SW
+    final c = _worldCorners(x0, y0, x1, y1, size);
+    final center = Offset(
+      (c[0].dx + c[1].dx + c[2].dx + c[3].dx) * 0.25,
+      (c[0].dy + c[1].dy + c[2].dy + c[3].dy) * 0.25,
+    );
+
+    final basePath = Path()
+      ..moveTo(c[0].dx, c[0].dy)
+      ..lineTo(c[1].dx, c[1].dy)
+      ..lineTo(c[2].dx, c[2].dy)
+      ..lineTo(c[3].dx, c[3].dy)
+      ..close();
+
+    final isTraining = b.isComplete && b.trainQueue.isNotEmpty;
+    final isResearching = b.isComplete && b.activeResearch != null;
+    final isWorking = isTraining || isResearching;
+    final towerLv = b.type == BuildingType.tower ? owner.towerLevel : 0;
+
+    // Subtle animated working height pulse while producing units or researching!
+    final workPulse = isWorking && !dimmed
+        ? (1.0 + 0.022 * math.sin(animClock * 6.8 + b.id * 0.9))
+        : 1.0;
+    final hFactor =
+        (b.isComplete ? 1.0 : (0.22 + 0.78 * b.buildProgress)) * workPulse;
+
+    // Soft cast shadow & weathered stone courtyard foundation pad
+    canvas.drawPath(
+      basePath.shift(Offset(5 * z, 5 * z)),
+      Paint()..color = const Color(0x520C0E08),
+    );
+    final padPaint = Paint();
+    if (tex.stoneWall != null) {
+      padPaint.shader = GameTextures.shaderFor(
+        tex.stoneWall!,
+        camera.terrainShaderMatrix(size, texelsPerTile: 38.0),
+      );
+    } else {
+      padPaint.color = const Color(0xFF7D7466);
+    }
+    canvas.drawPath(basePath, padPaint);
+    canvas.drawPath(basePath, Paint()..color = const Color(0x40282118));
+
+    // Warm golden hearth aura on courtyard when actively training or advancing Age!
+    if (isWorking && !dimmed) {
+      final glow = 0.55 + 0.45 * math.sin(animClock * 5.2 + b.id);
+      final auraCol =
+          isResearching ? const Color(0xFFFFD54F) : const Color(0xFFFFB74D);
+      canvas.drawPath(
+        basePath,
+        Paint()..color = auraCol.withValues(alpha: 0.16 + 0.12 * glow),
+      );
+    }
+
+    canvas.drawPath(
+      basePath,
+      Paint()
+        ..color = selected
+            ? const Color(0xFF69F0AE)
+            : (isWorking && !dimmed
+                ? const Color(0xBBFFD54F)
+                : teamColor.withValues(alpha: 0.55))
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = selected ? 2.8 : (isWorking ? 1.9 : 1.4),
+    );
+
+    // ===== CONNECTED 3D STONE/MARBLE WALLS =====
+    if (b.type == BuildingType.wall) {
+      final wallH = 22.0 * z * hFactor;
+      _draw3dPrism(
+        canvas,
+        size,
+        x0: x0 + 0.08,
+        y0: y0 + 0.08,
+        x1: x1 - 0.08,
+        y1: y1 - 0.08,
+        z0: 0,
+        wallH: wallH,
+        roofH: 0,
+        roofStyle: _RoofStyle.battlements,
+        z: z,
+        wallTex: owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall,
+        fallbackWall: const Color(0xFFA89F92),
+        corniceColor: owner.age == AgeLevel.mythic
+            ? const Color(0xFFD4A017)
+            : (owner.age == AgeLevel.classical
+                ? teamColor
+                : const Color(0xFF7D7265)),
+      );
       final connPaint = Paint()
         ..color = owner.age == AgeLevel.mythic
-            ? const Color(0xFFE5DAC4)
-            : const Color(0xFFA99D8A)
+            ? const Color(0xFFD5CCB8)
+            : const Color(0xFF8C8275)
         ..strokeWidth = (owner.age.index >= AgeLevel.classical.index ? 9 : 7.5) * z
         ..strokeCap = StrokeCap.round;
       for (final dir in const [
@@ -1341,157 +1149,905 @@ class IsoWorldPainter extends CustomPainter {
           );
         }
       }
-    } else {
-      final roofH = _buildingRoofHeight(b.type, towerLevel: towerLv) * z * hFactor;
-      final apex = Offset(roofCenter.dx, roofCenter.dy - roofH);
-      // Age III transforms Town Center, Barracks & Mythic Tower roofs into gleaming Gilded Gold!
-      final isGoldRoof =
-          (owner.age == AgeLevel.mythic &&
-              (b.type == BuildingType.townCenter ||
-                  b.type == BuildingType.barracks ||
-                  b.type == BuildingType.house)) ||
-              (b.type == BuildingType.tower && towerLv >= 2);
-      final ui.Image? roofTex = isGoldRoof ? tex.goldRoof : tex.terracottaRoof;
-      final roofTint = switch (b.type) {
-        BuildingType.townCenter => const Color(0x00000000),
-        BuildingType.tower =>
-          isGoldRoof ? const Color(0x00000000) : teamColor.withValues(alpha: 0.55),
-        BuildingType.barracks => isGoldRoof
-            ? const Color(0x227D3C2C)
-            : (owner.age == AgeLevel.classical
-                ? const Color(0x22992218)
-                : const Color(0x444A1810)),
-        BuildingType.archeryRange => owner.age == AgeLevel.mythic
-            ? const Color(0x33D4A017)
-            : const Color(0x55C8A040),
-        BuildingType.blacksmith => owner.age == AgeLevel.mythic
-            ? const Color(0x448A6218)
-            : const Color(0x883A332E),
-        _ => const Color(0x00000000),
-      };
-
-      // Draw all 4 world-fixed roof slopes sorted back-to-front so pyramid looks genuinely 3D at ANY 360° angle!
-      final slopes = [
-        (dir: _WallDir.north, a: rc[0], b: rc[1], facing: _faceFacing(0, -1)),
-        (dir: _WallDir.east, a: rc[1], b: rc[2], facing: _faceFacing(1, 0)),
-        (dir: _WallDir.south, a: rc[2], b: rc[3], facing: _faceFacing(0, 1)),
-        (dir: _WallDir.west, a: rc[3], b: rc[0], facing: _faceFacing(-1, 0)),
-      ]..sort((x, y) => x.facing.compareTo(y.facing));
-
-      for (final sl in slopes) {
-        final slopePath = Path()
-          ..moveTo(sl.a.dx, sl.a.dy)
-          ..lineTo(sl.b.dx, sl.b.dy)
-          ..lineTo(apex.dx, apex.dy)
-          ..close();
-
-        final rp = Paint();
-        if (roofTex != null) {
-          rp.shader = GameTextures.shaderFor(
-            roofTex,
-            IsoCamera.wallShaderMatrix(
-              pA: sl.a,
-              pB: sl.b,
-              wallH: roofH,
-              zoom: z,
-              tileSpan: b.tileSize.toDouble(),
-            ),
-          );
-        } else {
-          rp.color = isGoldRoof
-              ? const Color(0xFFD49A2A)
-              : const Color(0xFFB84A32);
-        }
-        canvas.drawPath(slopePath, rp);
-        if (roofTint.a > 0) {
-          canvas.drawPath(slopePath, Paint()..color = roofTint);
-        }
-        final shade = _worldSunShade(sl.dir);
-        if (shade < 0) {
-          canvas.drawPath(
-            slopePath,
-            Paint()..color = Colors.black.withValues(alpha: (-shade).clamp(0.0, 0.35)),
-          );
-        }
-        // Roof ridge line
-        canvas.drawLine(
-          sl.a,
-          apex,
-          Paint()
-            ..color = const Color(0x552E180D)
-            ..strokeWidth = 1.0 * z,
+      if (selected || b.hp < b.maxHp) {
+        _drawHealthBar(
+          canvas,
+          Offset(center.dx, center.dy - wallH - 16 * z),
+          32 * z,
+          (b.hp / b.maxHp).clamp(0.0, 1.0),
+          teamColor,
         );
       }
-
-      // Roof crown ornaments (fixed at world center/apex)
-      if (b.type == BuildingType.townCenter) {
-        final isMythic = owner.age == AgeLevel.mythic;
-        canvas.drawCircle(
-          Offset(apex.dx, apex.dy - 2 * z),
-          (isMythic ? 12.5 : 9.5) * z * hFactor,
-          Paint()
-            ..color = isMythic ? const Color(0xFFFFD54F) : const Color(0xFFE0B04B),
-        );
-        canvas.drawCircle(
-          Offset(apex.dx - 3 * z, apex.dy - 5 * z),
-          4.5 * z * hFactor,
-          Paint()..color = const Color(0xFFFFF8C5),
-        );
-        _drawBanner(canvas, Offset(apex.dx, apex.dy - 11 * z), z, teamColor, teamAccent);
-      } else if (b.type == BuildingType.tower) {
-        if (towerLv >= 2) {
-          _drawFlameBrazier(canvas, Offset(apex.dx, apex.dy - 4 * z), z * 1.2, b.id);
-        } else {
-          _drawBanner(canvas, apex, z, teamColor, teamAccent);
-        }
-      } else if (b.type == BuildingType.blacksmith) {
-        // World-fixed stone chimney anchored to NE corner!
-        final chimPos = Offset(rc[1].dx, rc[1].dy - 10 * z);
-        canvas.drawRect(
-          Rect.fromCenter(center: chimPos, width: 7 * z, height: 14 * z),
-          Paint()..color = const Color(0xFF4A423D),
-        );
-        if (b.isComplete) {
-          final puffT = (animClock * 0.6 + b.id * 0.3) % 1.0;
-          canvas.drawCircle(
-            Offset(chimPos.dx + puffT * 8 * z, chimPos.dy - 10 * z - puffT * 18 * z),
-            (4 + puffT * 5) * z,
-            Paint()..color = Color.fromARGB(((1 - puffT) * 110).round(), 210, 205, 195),
-          );
-        }
-      } else if (b.type == BuildingType.barracks ||
-          b.type == BuildingType.archeryRange) {
-        _drawBanner(canvas, apex, z, teamColor, teamAccent);
+      if (dimmed) {
+        canvas.drawPath(basePath, Paint()..color = const Color(0x550D121C));
       }
+      return;
     }
 
-    // Construction scaffolding
-    if (!b.isComplete) {
-      final scafPaint = Paint()
-        ..color = const Color(0xFF795548)
-        ..strokeWidth = 2.0 * z;
-      for (final corner in ic) {
-        canvas.drawLine(corner, Offset(corner.dx, corner.dy - 24 * z), scafPaint);
-      }
-      _drawProgressBar(
-        canvas,
-        Offset(center.dx, center.dy - wallH - 22 * z),
-        36 * z,
-        b.buildProgress,
-        const Color(0xFF40C4FF),
+    // ===== COMPOSITE DEPTH-SORTED TRUE 360° 3D BUILDING PARTS =====
+    final parts = <({double depth, void Function() draw})>[];
+    void addPart(double wx, double wy, double bias, void Function() draw) {
+      parts.add((depth: camera.depthOf(wx, wy) + bias, draw: draw));
+    }
+
+    double topWorldH = 56.0;
+    final bool isClassical = owner.age.index >= AgeLevel.classical.index;
+    final bool isMythic = owner.age == AgeLevel.mythic;
+
+    void drawArchedDoor(Offset a, Offset bPt, double h, {bool glowing = false}) {
+      final w = (bPt - a).distance;
+      if (w < 6 * z) return;
+      final mid = Offset((a.dx + bPt.dx) * 0.5, (a.dy + bPt.dy) * 0.5 - h * 0.27);
+      final dw = math.min(w * 0.30, 12 * z);
+      final dh = h * 0.52;
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromCenter(center: mid, width: dw + 2.5 * z, height: dh + 2.0 * z),
+          topLeft: Radius.circular(6 * z),
+          topRight: Radius.circular(6 * z),
+        ),
+        Paint()..color = const Color(0xFF4A433A),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(
+          Rect.fromCenter(center: mid, width: dw, height: dh),
+          topLeft: Radius.circular(5 * z),
+          topRight: Radius.circular(5 * z),
+        ),
+        Paint()
+          ..color = glowing
+              ? Color.lerp(
+                  const Color(0xFFE65100),
+                  const Color(0xFFFFD54F),
+                  0.6 + 0.4 * math.sin(animClock * 7.5 + b.id),
+                )!
+              : const Color(0xFF2D1C12),
       );
     }
 
-    if (b.isComplete &&
-        b.playerId == sim.config.localPlayerId &&
+    void drawWindows(Offset a, Offset bPt, double h, {int count = 2, bool lit = false}) {
+      final w = (bPt - a).distance;
+      if (w < 10 * z) return;
+      for (int i = 0; i < count; i++) {
+        final t = count == 1 ? 0.5 : (0.28 + i * 0.44);
+        final pos = Offset(
+          a.dx + (bPt.dx - a.dx) * t,
+          a.dy + (bPt.dy - a.dy) * t - h * 0.55,
+        );
+        final winW = math.min(w * 0.16, 6.5 * z);
+        final winH = math.min(h * 0.28, 7.5 * z);
+        final rect = Rect.fromCenter(center: pos, width: winW, height: winH);
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = lit
+                ? const Color(0xFFFFCA28)
+                : const Color(0xFF2B2825),
+        );
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = const Color(0xFF5C3E24)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2 * z,
+        );
+      }
+    }
+
+    switch (b.type) {
+      case BuildingType.townCenter:
+        if (!isClassical) {
+          // EDAD I (ARCAICA): Authentic Medieval Half-Timbered Great Hall + Front Porch Wing + Stone Chimney
+          topWorldH = 66.0;
+          // Stone foundation plinth
+          addPart(x0 + 1.5, y0 + 1.5, -0.5, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.22,
+              y0: y0 + 0.22,
+              x1: x1 - 0.22,
+              y1: y1 - 0.22,
+              z0: 0,
+              wallH: 9.0 * z * hFactor,
+              roofH: 0,
+              roofStyle: _RoofStyle.flat,
+              z: z,
+              wallTex: tex.stoneWall,
+              fallbackWall: const Color(0xFF7D7466),
+            );
+          });
+          // Main Great Hall body with dark shingle A-frame gable roof
+          addPart(x0 + 1.5, y0 + 1.25, 0.0, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.30,
+              y0: y0 + 0.32,
+              x1: x1 - 0.30,
+              y1: y1 - 0.68,
+              z0: 9.0 * z * hFactor,
+              wallH: 27.0 * z * hFactor,
+              roofH: 24.0 * z * hFactor,
+              roofStyle: _RoofStyle.gableX,
+              z: z,
+              wallTex: tex.plasterTimber,
+              fallbackWall: const Color(0xFFCBBBA0),
+              roofTex: tex.shingleRoof,
+              corniceColor: const Color(0xFF5A3D24),
+              onWallFace: (dir, a, bPt, h) {
+                if (dir == _WallDir.south) {
+                  drawArchedDoor(a, bPt, h, glowing: isWorking);
+                } else {
+                  drawWindows(a, bPt, h, count: 2, lit: isWorking);
+                }
+              },
+            );
+          });
+          // Front South Entrance Porch Wing with glowing doorway
+          addPart(x0 + 1.5, y1 - 0.42, 0.2, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.92,
+              y0: y1 - 0.85,
+              x1: x1 - 0.92,
+              y1: y1 - 0.16,
+              z0: 4.0 * z * hFactor,
+              wallH: 20.0 * z * hFactor,
+              roofH: 13.0 * z * hFactor,
+              roofStyle: _RoofStyle.pyramid,
+              z: z,
+              wallTex: tex.plasterTimber,
+              fallbackWall: const Color(0xFFCBBBA0),
+              roofTex: tex.shingleRoof,
+              onWallFace: (dir, a, bPt, h) {
+                if (dir == _WallDir.south) {
+                  drawArchedDoor(a, bPt, h, glowing: isWorking);
+                } else {
+                  drawWindows(a, bPt, h, count: 1, lit: isWorking);
+                }
+              },
+            );
+          });
+          // Tall 3D Stone Chimney on NE corner puffing living smoke!
+          addPart(x1 - 0.55, y0 + 0.55, 0.35, () {
+            final chimBaseZ = 34.0 * z * hFactor;
+            final chimH = 18.0 * z * hFactor;
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x1 - 0.72,
+              y0: y0 + 0.36,
+              x1: x1 - 0.36,
+              y1: y0 + 0.72,
+              z0: chimBaseZ,
+              wallH: chimH,
+              roofH: 0,
+              roofStyle: _RoofStyle.flat,
+              z: z,
+              wallTex: tex.stoneWall,
+              fallbackWall: const Color(0xFF6B655D),
+            );
+            if (b.isComplete && !dimmed) {
+              final chimTop = camera.worldToScreen(x1 - 0.54, y0 + 0.54, size);
+              _drawChimneySmoke(
+                canvas,
+                Offset(chimTop.dx, chimTop.dy - chimBaseZ - chimH),
+                z,
+                b.id,
+                active: isWorking,
+                puffs: isWorking ? 4 : 2,
+              );
+            }
+          });
+        } else if (!isMythic) {
+          // EDAD II (CLÁSICA): Fortified Stone Manor with Central Square Keep Tower + Twin Wings!
+          topWorldH = 82.0;
+          // Stone courtyard foundation
+          addPart(x0 + 1.5, y0 + 1.5, -0.5, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.16,
+              y0: y0 + 0.16,
+              x1: x1 - 0.16,
+              y1: y1 - 0.16,
+              z0: 0,
+              wallH: 10.0 * z * hFactor,
+              roofH: 0,
+              roofStyle: _RoofStyle.flat,
+              z: z,
+              wallTex: tex.stoneWall,
+              fallbackWall: const Color(0xFF8C8478),
+            );
+          });
+          // West & East Flanking Wings
+          addPart(x0 + 0.72, y0 + 1.5, 0.0, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.24,
+              y0: y0 + 0.45,
+              x1: x0 + 1.25,
+              y1: y1 - 0.45,
+              z0: 10.0 * z * hFactor,
+              wallH: 25.0 * z * hFactor,
+              roofH: 17.0 * z * hFactor,
+              roofStyle: _RoofStyle.pyramid,
+              z: z,
+              wallTex: tex.plasterTimber,
+              fallbackWall: const Color(0xFFD5C8B0),
+              roofTex: tex.terracottaRoof,
+              roofTint: const Color(0x383A2212),
+              onWallFace: (dir, a, bPt, h) =>
+                  drawWindows(a, bPt, h, count: 2, lit: isWorking),
+            );
+          });
+          addPart(x1 - 0.72, y0 + 1.5, 0.0, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x1 - 1.25,
+              y0: y0 + 0.45,
+              x1: x1 - 0.24,
+              y1: y1 - 0.45,
+              z0: 10.0 * z * hFactor,
+              wallH: 25.0 * z * hFactor,
+              roofH: 17.0 * z * hFactor,
+              roofStyle: _RoofStyle.pyramid,
+              z: z,
+              wallTex: tex.plasterTimber,
+              fallbackWall: const Color(0xFFD5C8B0),
+              roofTex: tex.terracottaRoof,
+              roofTint: const Color(0x383A2212),
+              onWallFace: (dir, a, bPt, h) =>
+                  drawWindows(a, bPt, h, count: 2, lit: isWorking),
+            );
+          });
+          // Towering Central Square Stone Keep!
+          addPart(x0 + 1.5, y0 + 1.5, 0.2, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.85,
+              y0: y0 + 0.75,
+              x1: x1 - 0.85,
+              y1: y1 - 0.75,
+              z0: 10.0 * z * hFactor,
+              wallH: 42.0 * z * hFactor,
+              roofH: 22.0 * z * hFactor,
+              roofStyle: _RoofStyle.pyramid,
+              z: z,
+              wallTex: tex.marbleWall,
+              fallbackWall: const Color(0xFFBEB6A8),
+              roofTex: tex.shingleRoof,
+              corniceColor: const Color(0xFFD7C8AA),
+              onWallFace: (dir, a, bPt, h) {
+                if (dir == _WallDir.south) {
+                  drawArchedDoor(a, bPt, h * 0.75, glowing: isWorking);
+                } else {
+                  drawWindows(a, bPt, h, count: 2, lit: isWorking);
+                }
+              },
+            );
+          });
+          // Stone Chimney on East Wing
+          addPart(x1 - 0.45, y0 + 0.75, 0.35, () {
+            final chimZ = 34.0 * z * hFactor;
+            final chimH = 16.0 * z * hFactor;
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x1 - 0.62,
+              y0: y0 + 0.56,
+              x1: x1 - 0.32,
+              y1: y0 + 0.86,
+              z0: chimZ,
+              wallH: chimH,
+              roofH: 0,
+              roofStyle: _RoofStyle.flat,
+              z: z,
+              wallTex: tex.stoneWall,
+              fallbackWall: const Color(0xFF70695F),
+            );
+            if (b.isComplete && !dimmed) {
+              final chimTop = camera.worldToScreen(x1 - 0.47, y0 + 0.71, size);
+              _drawChimneySmoke(
+                canvas,
+                Offset(chimTop.dx, chimTop.dy - chimZ - chimH),
+                z,
+                b.id,
+                active: isWorking,
+                puffs: isWorking ? 4 : 2,
+              );
+            }
+          });
+        } else {
+          // EDAD III (MÍTICA): Grand 3D Stone Castle Citadel with 4 Corner Turrets + Gilded Keep + Braziers!
+          topWorldH = 92.0;
+          // Main Crenelated Curtain Wall Keep Base
+          addPart(x0 + 1.5, y0 + 1.5, -0.1, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.32,
+              y0: y0 + 0.32,
+              x1: x1 - 0.32,
+              y1: y1 - 0.32,
+              z0: 0,
+              wallH: 30.0 * z * hFactor,
+              roofH: 0,
+              roofStyle: _RoofStyle.battlements,
+              z: z,
+              wallTex: tex.marbleWall,
+              fallbackWall: const Color(0xFFD5CCB8),
+              corniceColor: const Color(0xFFD4A017),
+              goldPilasters: true,
+              onWallFace: (dir, a, bPt, h) {
+                if (dir == _WallDir.south) {
+                  drawArchedDoor(a, bPt, h, glowing: isWorking);
+                  if (b.isComplete && !dimmed) {
+                    _drawFlameBrazier(
+                      canvas,
+                      Offset.lerp(a, bPt, 0.16)!.translate(0, -4 * z),
+                      z * 0.95,
+                      b.id,
+                    );
+                    _drawFlameBrazier(
+                      canvas,
+                      Offset.lerp(a, bPt, 0.84)!.translate(0, -4 * z),
+                      z * 0.95,
+                      b.id + 5,
+                    );
+                  }
+                } else {
+                  drawWindows(a, bPt, h, count: 2, lit: isWorking);
+                }
+              },
+            );
+          });
+          // 4 True 3D Corner Castle Turrets (depth-sorted cleanly at ANY 360° angle!)
+          for (final corner in const [
+            [0.14, 0.14],
+            [2.26, 0.14],
+            [2.26, 2.26],
+            [0.14, 2.26],
+          ]) {
+            final tx0 = x0 + corner[0];
+            final ty0 = y0 + corner[1];
+            addPart(tx0 + 0.3, ty0 + 0.3, 0.05, () {
+              _draw3dPrism(
+                canvas,
+                size,
+                x0: tx0,
+                y0: ty0,
+                x1: tx0 + 0.60,
+                y1: ty0 + 0.60,
+                z0: 0,
+                wallH: 44.0 * z * hFactor,
+                roofH: 18.0 * z * hFactor,
+                roofStyle: _RoofStyle.pyramid,
+                z: z,
+                wallTex: tex.marbleWall,
+                fallbackWall: const Color(0xFFD5CCB8),
+                roofTex: tex.goldRoof,
+                roofTint: teamColor.withValues(alpha: 0.28),
+                corniceColor: const Color(0xFFFFD54F),
+              );
+            });
+          }
+          // Towering Central Gilded Citadel Keep
+          addPart(x0 + 1.5, y0 + 1.5, 0.25, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.92,
+              y0: y0 + 0.92,
+              x1: x1 - 0.92,
+              y1: y1 - 0.92,
+              z0: 28.0 * z * hFactor,
+              wallH: 30.0 * z * hFactor,
+              roofH: 26.0 * z * hFactor,
+              roofStyle: _RoofStyle.pyramid,
+              z: z,
+              wallTex: tex.marbleWall,
+              fallbackWall: const Color(0xFFE5DAC4),
+              roofTex: tex.goldRoof,
+              corniceColor: const Color(0xFFFFD54F),
+              goldPilasters: true,
+              onWallFace: (dir, a, bPt, h) =>
+                  drawWindows(a, bPt, h, count: 1, lit: true),
+            );
+          });
+        }
+
+      case BuildingType.house:
+        topWorldH = isClassical ? 58.0 : 44.0;
+        addPart(x0 + 1.0, y0 + 1.0, -0.2, () {
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.24,
+            y0: y0 + 0.26,
+            x1: x1 - 0.24,
+            y1: y1 - 0.26,
+            z0: 0,
+            wallH: (isClassical ? 22.0 : 20.0) * z * hFactor,
+            roofH: (isClassical ? 14.0 : 18.0) * z * hFactor,
+            roofStyle: _RoofStyle.gableX,
+            z: z,
+            wallTex: isClassical ? tex.stoneWall : tex.plasterTimber,
+            fallbackWall: const Color(0xFFCBBBA0),
+            roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
+            roofTint: isClassical && !isMythic
+                ? const Color(0x2A8A3520)
+                : const Color(0x00000000),
+            corniceColor: isMythic ? const Color(0xFFD4A017) : const Color(0xFF5A3D24),
+            onWallFace: (dir, a, bPt, h) {
+              if (dir == _WallDir.south) {
+                drawArchedDoor(a, bPt, h);
+              } else {
+                drawWindows(a, bPt, h, count: 1);
+              }
+            },
+          );
+        });
+        if (isClassical) {
+          // Upgraded 2nd-story timber turret dormer!
+          addPart(x0 + 1.0, y0 + 0.85, 0.15, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: x0 + 0.56,
+              y0: y0 + 0.45,
+              x1: x1 - 0.56,
+              y1: y1 - 0.72,
+              z0: 21.0 * z * hFactor,
+              wallH: 15.0 * z * hFactor,
+              roofH: 14.0 * z * hFactor,
+              roofStyle: _RoofStyle.pyramid,
+              z: z,
+              wallTex: tex.plasterTimber,
+              fallbackWall: const Color(0xFFD8C8AE),
+              roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
+              onWallFace: (dir, a, bPt, h) => drawWindows(a, bPt, h, count: 1),
+            );
+          });
+        }
+        // Cozy stone chimney with wispy hearth smoke
+        addPart(x1 - 0.44, y0 + 0.44, 0.3, () {
+          final chimZ = 22.0 * z * hFactor;
+          final chimH = 12.0 * z * hFactor;
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x1 - 0.56,
+            y0: y0 + 0.34,
+            x1: x1 - 0.34,
+            y1: y0 + 0.56,
+            z0: chimZ,
+            wallH: chimH,
+            roofH: 0,
+            roofStyle: _RoofStyle.flat,
+            z: z,
+            wallTex: tex.stoneWall,
+            fallbackWall: const Color(0xFF6B655D),
+          );
+          if (b.isComplete && !dimmed) {
+            final top = camera.worldToScreen(x1 - 0.45, y0 + 0.45, size);
+            _drawChimneySmoke(
+              canvas,
+              Offset(top.dx, top.dy - chimZ - chimH),
+              z * 0.78,
+              b.id,
+              active: false,
+              puffs: 2,
+            );
+          }
+        });
+
+      case BuildingType.barracks:
+        topWorldH = 60.0;
+        // Main fortified stone barracks hall
+        addPart(x0 + 1.0, y0 + 0.95, 0.0, () {
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.22,
+            y0: y0 + 0.24,
+            x1: x1 - 0.22,
+            y1: y1 - 0.32,
+            z0: 0,
+            wallH: 29.0 * z * hFactor,
+            roofH: 15.0 * z * hFactor,
+            roofStyle: _RoofStyle.gableX,
+            z: z,
+            wallTex: isMythic ? tex.marbleWall : tex.stoneWall,
+            fallbackWall: const Color(0xFF9C9385),
+            roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
+            roofTint: isMythic
+                ? const Color(0x00000000)
+                : const Color(0x366B1A14),
+            corniceColor: isMythic ? const Color(0xFFD4A017) : const Color(0xFF7B7064),
+            goldPilasters: isMythic,
+            onWallFace: (dir, a, bPt, h) {
+              if (dir == _WallDir.south) {
+                drawArchedDoor(a, bPt, h, glowing: isWorking);
+                // Faction war shield emblem above barracks gate!
+                final sh = Offset(
+                  (a.dx + bPt.dx) * 0.5,
+                  (a.dy + bPt.dy) * 0.5 - h * 0.72,
+                );
+                canvas.drawCircle(sh, 5.5 * z, Paint()..color = const Color(0xFFFFD54F));
+                canvas.drawCircle(sh, 3.6 * z, Paint()..color = teamColor);
+              } else {
+                drawWindows(a, bPt, h, count: 2);
+              }
+            },
+          );
+        });
+        // Twin front flanking stone watch-turrets!
+        for (final tx in [x0 + 0.14, x1 - 0.62]) {
+          addPart(tx + 0.24, y1 - 0.34, 0.15, () {
+            _draw3dPrism(
+              canvas,
+              size,
+              x0: tx,
+              y0: y1 - 0.58,
+              x1: tx + 0.48,
+              y1: y1 - 0.12,
+              z0: 0,
+              wallH: 36.0 * z * hFactor,
+              roofH: 12.0 * z * hFactor,
+              roofStyle: _RoofStyle.pyramid,
+              z: z,
+              wallTex: isMythic ? tex.marbleWall : tex.stoneWall,
+              fallbackWall: const Color(0xFF8C8478),
+              roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
+              corniceColor: isMythic ? const Color(0xFFFFD54F) : null,
+            );
+          });
+        }
+        if (b.isComplete && isMythic && !dimmed) {
+          addPart(x0 + 1.0, y1 - 0.12, 0.3, () {
+            final p = camera.worldToScreen(x0 + 1.0, y1 - 0.12, size);
+            _drawFlameBrazier(canvas, Offset(p.dx, p.dy - 6 * z), z * 0.85, b.id);
+          });
+        }
+
+      case BuildingType.archeryRange:
+        topWorldH = 54.0;
+        // Timber-and-stone shooting pavilion
+        addPart(x0 + 1.0, y0 + 1.0, 0.0, () {
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.24,
+            y0: y0 + 0.30,
+            x1: x1 - 0.24,
+            y1: y1 - 0.30,
+            z0: 0,
+            wallH: 24.0 * z * hFactor,
+            roofH: 16.0 * z * hFactor,
+            roofStyle: _RoofStyle.gableX,
+            z: z,
+            wallTex: isClassical ? tex.stoneWall : tex.plasterTimber,
+            fallbackWall: const Color(0xFFCBBBA0),
+            roofTex: tex.shingleRoof,
+            roofTint: isMythic ? const Color(0x36D4A017) : const Color(0x308B7336),
+            corniceColor: isMythic ? const Color(0xFFD4A017) : const Color(0xFF5A3D24),
+            onWallFace: (dir, a, bPt, h) {
+              if (dir == _WallDir.south) {
+                drawArchedDoor(a, bPt, h, glowing: isWorking);
+              } else if (dir == _WallDir.east) {
+                // Bullseye archery target mounted on the range wall!
+                final tPos = Offset(
+                  (a.dx + bPt.dx) * 0.5,
+                  (a.dy + bPt.dy) * 0.5 - h * 0.48,
+                );
+                canvas.drawCircle(tPos, 6.2 * z, Paint()..color = const Color(0xFFF5EFE0));
+                canvas.drawCircle(tPos, 4.1 * z, Paint()..color = const Color(0xFFC62828));
+                canvas.drawCircle(tPos, 1.8 * z, Paint()..color = const Color(0xFFFFD54F));
+              } else {
+                drawWindows(a, bPt, h, count: 1);
+              }
+            },
+          );
+        });
+        // Timber watch-post corner tower
+        addPart(x0 + 0.38, y0 + 0.38, 0.15, () {
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.16,
+            y0: y0 + 0.16,
+            x1: x0 + 0.66,
+            y1: y0 + 0.66,
+            z0: 0,
+            wallH: 36.0 * z * hFactor,
+            roofH: 12.0 * z * hFactor,
+            roofStyle: _RoofStyle.pyramid,
+            z: z,
+            wallTex: tex.woodTimber,
+            fallbackWall: const Color(0xFF6D4C34),
+            roofTex: tex.shingleRoof,
+          );
+        });
+
+      case BuildingType.blacksmith:
+        topWorldH = 56.0;
+        // Dark weathered stone forge workshop
+        addPart(x0 + 1.0, y0 + 1.0, 0.0, () {
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.24,
+            y0: y0 + 0.24,
+            x1: x1 - 0.24,
+            y1: y1 - 0.24,
+            z0: 0,
+            wallH: 25.0 * z * hFactor,
+            roofH: 15.0 * z * hFactor,
+            roofStyle: _RoofStyle.gableX,
+            z: z,
+            wallTex: tex.stoneWall,
+            fallbackWall: const Color(0xFF70695F),
+            roofTex: tex.shingleRoof,
+            roofTint: const Color(0x55221B16),
+            corniceColor: isMythic ? const Color(0xFFD4A017) : const Color(0xFF4A423D),
+            onWallFace: (dir, a, bPt, h) {
+              if (dir == _WallDir.south) {
+                // Blazing orange forge furnace hearth!
+                drawArchedDoor(a, bPt, h, glowing: true);
+                if (b.isComplete && !dimmed) {
+                  final hearth = Offset(
+                    (a.dx + bPt.dx) * 0.5,
+                    (a.dy + bPt.dy) * 0.5 - h * 0.24,
+                  );
+                  _drawWorkingSparks(
+                    canvas,
+                    hearth,
+                    z,
+                    b.id + 11,
+                    sparkColor: const Color(0xFFFFAB40),
+                    count: isWorking ? 6 : 3,
+                    spreadX: 11.0,
+                    height: 22.0,
+                  );
+                }
+              } else {
+                drawWindows(a, bPt, h, count: 1, lit: true);
+              }
+            },
+          );
+        });
+        // Tall 3D Stone Forge Chimney billowing smoke!
+        addPart(x1 - 0.45, y0 + 0.45, 0.25, () {
+          final chimZ = 24.0 * z * hFactor;
+          final chimH = 22.0 * z * hFactor;
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x1 - 0.62,
+            y0: y0 + 0.26,
+            x1: x1 - 0.26,
+            y1: y0 + 0.62,
+            z0: chimZ,
+            wallH: chimH,
+            roofH: 0,
+            roofStyle: _RoofStyle.flat,
+            z: z,
+            wallTex: tex.stoneWall,
+            fallbackWall: const Color(0xFF565049),
+          );
+          if (b.isComplete && !dimmed) {
+            final top = camera.worldToScreen(x1 - 0.44, y0 + 0.44, size);
+            _drawChimneySmoke(
+              canvas,
+              Offset(top.dx, top.dy - chimZ - chimH),
+              z,
+              b.id,
+              active: true,
+              puffs: 4,
+            );
+          }
+        });
+
+      case BuildingType.tower:
+        final shaftH = (44.0 + towerLv * 12.0) * z * hFactor;
+        topWorldH = 72.0 + towerLv * 14.0;
+        // Stone plinth base
+        addPart(x0 + 0.5, y0 + 0.5, -0.2, () {
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.14,
+            y0: y0 + 0.14,
+            x1: x1 - 0.14,
+            y1: y1 - 0.14,
+            z0: 0,
+            wallH: 10.0 * z * hFactor,
+            roofH: 0,
+            roofStyle: _RoofStyle.flat,
+            z: z,
+            wallTex: towerLv >= 2 ? tex.marbleWall : tex.stoneWall,
+            fallbackWall: const Color(0xFF7D7466),
+          );
+        });
+        // Tall tower shaft (Timber lv0 -> Stone lv1 -> Limestone/Gold lv2)
+        addPart(x0 + 0.5, y0 + 0.5, 0.0, () {
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.24,
+            y0: y0 + 0.24,
+            x1: x1 - 0.24,
+            y1: y1 - 0.24,
+            z0: 10.0 * z * hFactor,
+            wallH: shaftH,
+            roofH: 0,
+            roofStyle: _RoofStyle.flat,
+            z: z,
+            wallTex: towerLv == 0
+                ? tex.woodTimber
+                : (towerLv >= 2 ? tex.marbleWall : tex.stoneWall),
+            fallbackWall: const Color(0xFF8C8478),
+            corniceColor: towerLv >= 1 ? const Color(0xFFD4A017) : null,
+            goldPilasters: towerLv >= 2,
+            onWallFace: (dir, a, bPt, h) {
+              // Arrow slit on every visible face!
+              final slit = Offset(
+                (a.dx + bPt.dx) * 0.5,
+                (a.dy + bPt.dy) * 0.5 - h * 0.55,
+              );
+              canvas.drawRect(
+                Rect.fromCenter(center: slit, width: 2.6 * z, height: 10 * z),
+                Paint()..color = const Color(0xFF1D1A17),
+              );
+            },
+          );
+        });
+        // Overhanging upper watch-gallery & pyramidal roof!
+        addPart(x0 + 0.5, y0 + 0.5, 0.2, () {
+          final galZ = 10.0 * z * hFactor + shaftH;
+          _draw3dPrism(
+            canvas,
+            size,
+            x0: x0 + 0.14,
+            y0: y0 + 0.14,
+            x1: x1 - 0.14,
+            y1: y1 - 0.14,
+            z0: galZ,
+            wallH: 10.0 * z * hFactor,
+            roofH: 18.0 * z * hFactor,
+            roofStyle: towerLv >= 2 ? _RoofStyle.battlements : _RoofStyle.pyramid,
+            z: z,
+            wallTex: towerLv == 0
+                ? tex.woodTimber
+                : (towerLv >= 2 ? tex.marbleWall : tex.stoneWall),
+            fallbackWall: const Color(0xFF8C8478),
+            roofTex: towerLv >= 2 ? tex.goldRoof : tex.shingleRoof,
+            roofTint: towerLv == 1
+                ? teamColor.withValues(alpha: 0.35)
+                : const Color(0x00000000),
+            corniceColor: towerLv >= 1 ? const Color(0xFFFFD54F) : const Color(0xFF5A3D24),
+          );
+        });
+
+      case BuildingType.wall:
+        break;
+    }
+
+    // Draw all 3D architectural parts sorted back-to-front by true world depth!
+    parts.sort((a, b) => a.depth.compareTo(b.depth));
+    for (final p in parts) {
+      p.draw();
+    }
+
+    // ===== CROWN BANNERS, TRAINING SPARKS, AGE BEACON & CONSTRUCTION SCAFFOLDING =====
+    final crownPos = Offset(center.dx, center.dy - topWorldH * z * hFactor);
+
+    if (b.isComplete && !dimmed) {
+      if (b.type == BuildingType.tower && towerLv >= 2) {
+        _drawFlameBrazier(canvas, Offset(crownPos.dx, crownPos.dy + 6 * z), z * 1.25, b.id);
+      } else if (b.type == BuildingType.tower) {
+        _drawBanner(canvas, crownPos, z * 0.9, teamColor, teamAccent);
+        _drawFlameBrazier(
+          canvas,
+          Offset(crownPos.dx - 7 * z, crownPos.dy + 14 * z),
+          z * 0.55,
+          b.id,
+        );
+      } else {
+        _drawBanner(
+          canvas,
+          crownPos,
+          z * (b.type == BuildingType.townCenter ? 1.15 : 0.88),
+          teamColor,
+          teamAccent,
+        );
+      }
+
+      // Rising golden training sparks while producing units or researching!
+      if (isWorking) {
+        _drawWorkingSparks(
+          canvas,
+          Offset(center.dx, center.dy - 14 * z),
+          z,
+          b.id,
+          sparkColor: isResearching
+              ? const Color(0xFFFFF176)
+              : const Color(0xFFFFD54F),
+          count: isResearching ? 7 : 5,
+          spreadX: ts * 14.0,
+          height: topWorldH * 0.72,
+        );
+      }
+
+      // Shimmering Golden Age-Advance Light Beacon rising from the Town Center!
+      if (isResearching && b.type == BuildingType.townCenter) {
+        final beamPulse = 0.6 + 0.4 * math.sin(animClock * 4.5);
+        final beamRect = Rect.fromLTRB(
+          center.dx - 38 * z,
+          crownPos.dy - 54 * z,
+          center.dx + 38 * z,
+          center.dy + 4 * z,
+        );
+        canvas.drawRect(
+          beamRect,
+          Paint()
+            ..shader = ui.Gradient.linear(
+              Offset(center.dx, beamRect.bottom),
+              Offset(center.dx, beamRect.top),
+              [
+                Color.fromARGB((95 * beamPulse).round(), 255, 224, 102),
+                Color.fromARGB((35 * beamPulse).round(), 255, 245, 157),
+                const Color(0x00FFF59D),
+              ],
+              const [0.0, 0.55, 1.0],
+            ),
+        );
+      }
+    }
+
+    // Timber construction scaffolding & build progress bar while under construction
+    if (!b.isComplete) {
+      final scafPaint = Paint()
+        ..color = const Color(0xFF6D4C30)
+        ..strokeWidth = 2.0 * z;
+      final scafH = 28.0 * z;
+      for (final corner in c) {
+        canvas.drawLine(corner, Offset(corner.dx, corner.dy - scafH), scafPaint);
+      }
+      if (!dimmed) {
+        _drawWorkingSparks(
+          canvas,
+          Offset(center.dx, center.dy - 12 * z),
+          z,
+          b.id,
+          sparkColor: const Color(0xFFFFE082),
+          count: 3,
+          spreadX: ts * 12.0,
+          height: 18.0,
+        );
+      }
+      _drawProgressBar(
+        canvas,
+        Offset(center.dx, crownPos.dy - 12 * z),
+        38 * z,
+        b.buildProgress,
+        const Color(0xFF40C4FF),
+      );
+    } else if (b.playerId == sim.config.localPlayerId &&
         (b.trainQueue.isNotEmpty || b.activeResearch != null)) {
       final prog = b.trainQueue.isNotEmpty
           ? b.trainQueue.first.progress
           : b.activeResearch!.progress;
       _drawProgressBar(
         canvas,
-        Offset(center.dx, center.dy - wallH - 30 * z),
-        34 * z,
+        Offset(center.dx, crownPos.dy - 18 * z),
+        36 * z,
         prog,
         const Color(0xFFFFD54F),
       );
@@ -1500,8 +2056,8 @@ class IsoWorldPainter extends CustomPainter {
     if (selected || b.hp < b.maxHp) {
       _drawHealthBar(
         canvas,
-        Offset(center.dx, center.dy - wallH - 22 * z),
-        40 * z,
+        Offset(center.dx, crownPos.dy - 10 * z),
+        42 * z,
         (b.hp / b.maxHp).clamp(0.0, 1.0),
         teamColor,
       );
@@ -1512,238 +2068,6 @@ class IsoWorldPainter extends CustomPainter {
     }
   }
 
-  /// Draws architectural details strictly locked to each building's TRUE WORLD WALL!
-  /// South = permanent front entrance; East = right side; North = back; West = left side.
-  void _drawWallFacadeDetails(
-    Canvas canvas,
-    BuildingEntity b,
-    PlayerRuntimeState owner,
-    _WallDir dir,
-    Offset a,
-    Offset bPt,
-    double wallH,
-    double z,
-    Color teamColor,
-  ) {
-    Offset along(double t, double heightFrac) => Offset(
-          a.dx + (bPt.dx - a.dx) * t,
-          a.dy + (bPt.dy - a.dy) * t - wallH * heightFrac,
-        );
-
-    final faceWidth = (bPt - a).distance;
-    if (faceWidth < 6 * z) return; // Skip tiny edge-on foreshortened faces
-
-    // Global Age II & III architectural moldings visible on ALL buildings!
-    if (owner.age.index >= AgeLevel.classical.index &&
-        b.type != BuildingType.wall) {
-      canvas.drawLine(
-        along(0.0, 0.94),
-        along(1.0, 0.94),
-        Paint()
-          ..color = owner.age == AgeLevel.mythic
-              ? const Color(0xFFFFD54F)
-              : const Color(0xFFD7C8AA)
-          ..strokeWidth = (owner.age == AgeLevel.mythic ? 2.6 : 1.8) * z,
-      );
-      if (owner.age == AgeLevel.mythic) {
-        // Golden corner pilasters on every Mythic Age structure!
-        final pil = Paint()
-          ..color = const Color(0xFFD4A017)
-          ..strokeWidth = 2.2 * z;
-        canvas.drawLine(along(0.04, 0.0), along(0.04, 0.94), pil);
-        canvas.drawLine(along(0.96, 0.0), along(0.96, 0.94), pil);
-      }
-    }
-
-    if (b.type == BuildingType.townCenter) {
-      final isClassical = owner.age.index >= AgeLevel.classical.index;
-      final isMythic = owner.age == AgeLevel.mythic;
-
-      if (dir == _WallDir.south) {
-        // PERMANENT FRONT ENTRANCE: grand arched palace doorway + marble pillars + Mythic braziers!
-        if (isClassical) {
-          final pillarPaint = Paint()
-            ..color = isMythic ? const Color(0xFFFFF8E1) : const Color(0xFFFAF6EE)
-            ..strokeWidth = 3.2 * z;
-          for (final t in const [0.22, 0.78]) {
-            canvas.drawLine(along(t, 0.0), along(t, 0.92), pillarPaint);
-          }
-        }
-        final doorPos = along(0.5, 0.24);
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromCenter(
-              center: doorPos,
-              width: math.min(faceWidth * 0.28, 12 * z),
-              height: wallH * 0.44,
-            ),
-            topLeft: Radius.circular(6 * z),
-            topRight: Radius.circular(6 * z),
-          ),
-          Paint()..color = const Color(0xFF3E2723),
-        );
-        if (isMythic) {
-          _drawFlameBrazier(canvas, along(0.16, 0.12), z, b.id);
-          _drawFlameBrazier(canvas, along(0.84, 0.12), z, b.id + 5);
-        }
-      } else {
-        // Side & back walls: arched stone palace windows (so back looks clearly distinct from front!)
-        for (final t in const [0.32, 0.68]) {
-          canvas.drawRRect(
-            RRect.fromRectAndCorners(
-              Rect.fromCenter(
-                center: along(t, 0.56),
-                width: math.min(faceWidth * 0.14, 6 * z),
-                height: wallH * 0.26,
-              ),
-              topLeft: Radius.circular(3 * z),
-              topRight: Radius.circular(3 * z),
-            ),
-            Paint()..color = const Color(0xFF3E2F24),
-          );
-        }
-      }
-    } else if (b.type == BuildingType.house) {
-      if (dir == _WallDir.south) {
-        // Fixed front door + team-colored awning stripe
-        canvas.drawLine(
-          along(0.05, 0.78),
-          along(0.95, 0.78),
-          Paint()
-            ..color = teamColor
-            ..strokeWidth = 3.2 * z,
-        );
-        canvas.drawRRect(
-          RRect.fromRectAndCorners(
-            Rect.fromCenter(
-              center: along(0.5, 0.25),
-              width: math.min(faceWidth * 0.26, 8 * z),
-              height: wallH * 0.48,
-            ),
-            topLeft: Radius.circular(4 * z),
-            topRight: Radius.circular(4 * z),
-          ),
-          Paint()..color = const Color(0xFF4E342E),
-        );
-      } else {
-        // Side/back wooden shuttered window
-        canvas.drawRect(
-          Rect.fromCenter(
-            center: along(0.5, 0.55),
-            width: math.min(faceWidth * 0.2, 6 * z),
-            height: 6 * z,
-          ),
-          Paint()..color = const Color(0xFF4E342E),
-        );
-      }
-    } else if (b.type == BuildingType.barracks) {
-      if (dir == _WallDir.south) {
-        if (owner.age.index >= AgeLevel.classical.index) {
-          // Classical/Mythic marble columns flanking Barracks gate!
-          final colPaint = Paint()
-            ..color = owner.age == AgeLevel.mythic
-                ? const Color(0xFFFFF8E1)
-                : const Color(0xFFECE6DA)
-            ..strokeWidth = 2.6 * z;
-          canvas.drawLine(along(0.24, 0.0), along(0.24, 0.9), colPaint);
-          canvas.drawLine(along(0.76, 0.0), along(0.76, 0.9), colPaint);
-        }
-        canvas.drawRect(
-          Rect.fromCenter(
-            center: along(0.5, 0.24),
-            width: math.min(faceWidth * 0.3, 12 * z),
-            height: wallH * 0.45,
-          ),
-          Paint()..color = const Color(0xFF3B2418),
-        );
-        final shieldPos = along(0.5, 0.68);
-        canvas.drawCircle(
-          shieldPos,
-          (owner.age == AgeLevel.mythic ? 7.4 : 6.2) * z,
-          Paint()..color = const Color(0xFFFFD54F),
-        );
-        canvas.drawCircle(shieldPos, 4.2 * z, Paint()..color = teamColor);
-        if (owner.age == AgeLevel.mythic) {
-          _drawFlameBrazier(canvas, along(0.16, 0.14), z * 0.9, b.id);
-          _drawFlameBrazier(canvas, along(0.84, 0.14), z * 0.9, b.id + 7);
-        }
-      } else {
-        canvas.drawRect(
-          Rect.fromCenter(
-            center: along(0.5, 0.56),
-            width: 3 * z,
-            height: 9 * z,
-          ),
-          Paint()..color = const Color(0xFF231F1C),
-        );
-      }
-    } else if (b.type == BuildingType.archeryRange) {
-      if (dir == _WallDir.south) {
-        // Fixed front pavilion opening
-        canvas.drawRect(
-          Rect.fromCenter(
-            center: along(0.5, 0.26),
-            width: math.min(faceWidth * 0.4, 14 * z),
-            height: wallH * 0.5,
-          ),
-          Paint()..color = const Color(0xFF3E291A),
-        );
-      } else if (dir == _WallDir.east) {
-        // Fixed painted bullseye archery target on East side wall!
-        final targetPos = along(0.5, 0.48);
-        canvas.drawCircle(targetPos, 6 * z, Paint()..color = const Color(0xFFF5EFE0));
-        canvas.drawCircle(targetPos, 4 * z, Paint()..color = const Color(0xFFC62828));
-        canvas.drawCircle(targetPos, 1.8 * z, Paint()..color = const Color(0xFFFFD54F));
-      }
-    } else if (b.type == BuildingType.blacksmith) {
-      if (dir == _WallDir.south) {
-        // Fixed glowing orange forge hearth on South front wall!
-        final glow = 0.7 + 0.3 * math.sin(animClock * 6.0 + b.id);
-        canvas.drawCircle(
-          along(0.5, 0.34),
-          5.5 * z,
-          Paint()
-            ..color = Color.lerp(
-              const Color(0xFFE65100),
-              const Color(0xFFFFD54F),
-              glow,
-            )!,
-        );
-      }
-    } else if (b.type == BuildingType.tower) {
-      final towerLv = owner.towerLevel;
-      if (towerLv >= 1) {
-        // Golden battlement cornice on all visible faces
-        canvas.drawLine(
-          along(0.0, 0.96),
-          along(1.0, 0.96),
-          Paint()
-            ..color = const Color(0xFFD4A017)
-            ..strokeWidth = 3.0 * z,
-        );
-      }
-      // Arrow slit centered on every tower face
-      canvas.drawRect(
-        Rect.fromCenter(
-          center: along(0.5, 0.58),
-          width: 3 * z,
-          height: 10 * z,
-        ),
-        Paint()..color = const Color(0xFF231F1C),
-      );
-      if (dir == _WallDir.south) {
-        // Fixed small guard door at base of South face only
-        canvas.drawRect(
-          Rect.fromCenter(
-            center: along(0.5, 0.14),
-            width: 5.5 * z,
-            height: 9 * z,
-          ),
-          Paint()..color = const Color(0xFF3E2723),
-        );
-      }
-    }
-  }
 
   void _drawFlameBrazier(Canvas canvas, Offset pos, double z, int seed) {
     final flicker = 0.8 + 0.25 * math.sin(animClock * 9.0 + seed);
@@ -2226,18 +2550,6 @@ class IsoWorldPainter extends CustomPainter {
         ? const Color(0xFFFF5252)
         : (canAfford ? const Color(0xFF69F0AE) : const Color(0xFFFFD54F));
 
-    final localPlayer = sim.players[sim.config.localPlayerId];
-    final ghostAge = localPlayer?.age ?? AgeLevel.archaic;
-    final ghostTowerLv = localPlayer?.towerLevel ?? 0;
-    final ghostPick = _buildingSpriteFor(
-      type,
-      ghostAge,
-      ghostTowerLv,
-      GameTextures.instance,
-      _cameraQuadrant,
-    );
-    final ghostSprite = ghostPick.img;
-
     final outer = Path()
       ..moveTo(c[0].dx, c[0].dy)
       ..lineTo(c[1].dx, c[1].dy)
@@ -2245,110 +2557,55 @@ class IsoWorldPainter extends CustomPainter {
       ..lineTo(c[3].dx, c[3].dy)
       ..close();
 
-    double labelTopY = center.dy - wallH - roofH - 22 * z;
+    final double labelTopY = center.dy - wallH - roofH - 22 * z;
 
-    if (ghostSprite != null) {
+    final wallDefs = [
+      (dir: _WallDir.north, a: ic[0], b: ic[1], nx: 0.0, ny: -1.0),
+      (dir: _WallDir.east, a: ic[1], b: ic[2], nx: 1.0, ny: 0.0),
+      (dir: _WallDir.south, a: ic[2], b: ic[3], nx: 0.0, ny: 1.0),
+      (dir: _WallDir.west, a: ic[3], b: ic[0], nx: -1.0, ny: 0.0),
+    ];
+    for (final w in wallDefs) {
+      if (_faceFacing(w.nx, w.ny) <= 0.001) continue;
+      final p = Path()
+        ..moveTo(w.a.dx, w.a.dy)
+        ..lineTo(w.b.dx, w.b.dy)
+        ..lineTo(w.b.dx, w.b.dy - wallH)
+        ..lineTo(w.a.dx, w.a.dy - wallH)
+        ..close();
       canvas.drawPath(
-        outer,
-        Paint()..color = outlineColor.withValues(alpha: 0.24 * pulse),
-      );
-      canvas.drawPath(
-        outer,
-        Paint()
-          ..color = outlineColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.6,
-      );
-      final footBottom = math.max(
-        math.max(c[0].dy, c[1].dy),
-        math.max(c[2].dy, c[3].dy),
-      );
-      final footSpanW = (spec.tileSize * 64.0) * z;
-      final drawW = footSpanW * _buildingSpriteWidthScale(type, ghostAge);
-      final drawH = drawW * (ghostSprite.height / ghostSprite.width);
-      final dst = Rect.fromLTWH(
-        center.dx - drawW * 0.5,
-        footBottom + 2.0 * z - drawH,
-        drawW,
-        drawH,
-      );
-      final src = Rect.fromLTWH(
-        0,
-        0,
-        ghostSprite.width.toDouble(),
-        ghostSprite.height.toDouble(),
-      );
-      canvas.saveLayer(
-        dst.inflate(4),
-        Paint()..color = Color.fromARGB((185 * pulse).round(), 255, 255, 255),
-      );
-      if (ghostPick.flipX) {
-        canvas.translate(center.dx, 0);
-        canvas.scale(-1, 1);
-        canvas.translate(-center.dx, 0);
-      }
-      canvas.drawImageRect(
-        ghostSprite,
-        src,
-        dst,
-        Paint()
-          ..filterQuality = FilterQuality.medium
-          ..colorFilter = ColorFilter.mode(
-            outlineColor.withValues(alpha: 0.42),
-            BlendMode.srcATop,
-          ),
-      );
-      canvas.restore();
-      labelTopY = dst.top - 16 * z;
-    } else {
-      final wallDefs = [
-        (dir: _WallDir.north, a: ic[0], b: ic[1], nx: 0.0, ny: -1.0),
-        (dir: _WallDir.east, a: ic[1], b: ic[2], nx: 1.0, ny: 0.0),
-        (dir: _WallDir.south, a: ic[2], b: ic[3], nx: 0.0, ny: 1.0),
-        (dir: _WallDir.west, a: ic[3], b: ic[0], nx: -1.0, ny: 0.0),
-      ];
-      for (final w in wallDefs) {
-        if (_faceFacing(w.nx, w.ny) <= 0.001) continue;
-        final p = Path()
-          ..moveTo(w.a.dx, w.a.dy)
-          ..lineTo(w.b.dx, w.b.dy)
-          ..lineTo(w.b.dx, w.b.dy - wallH)
-          ..lineTo(w.a.dx, w.a.dy - wallH)
-          ..close();
-        canvas.drawPath(
-          p,
-          Paint()..color = w.dir == _WallDir.south ? ghostPrimary : ghostDark,
-        );
-      }
-
-      if (roofH > 0) {
-        final apex = Offset(center.dx, center.dy - wallH - roofH);
-        for (int i = 0; i < 4; i++) {
-          final sl = Path()
-            ..moveTo(rc[i].dx, rc[i].dy)
-            ..lineTo(rc[(i + 1) & 3].dx, rc[(i + 1) & 3].dy)
-            ..lineTo(apex.dx, apex.dy)
-            ..close();
-          canvas.drawPath(sl, Paint()..color = i.isEven ? ghostRoof : ghostPrimary);
-        }
-      } else {
-        final cap = Path()
-          ..moveTo(rc[0].dx, rc[0].dy)
-          ..lineTo(rc[1].dx, rc[1].dy)
-          ..lineTo(rc[2].dx, rc[2].dy)
-          ..lineTo(rc[3].dx, rc[3].dy)
-          ..close();
-        canvas.drawPath(cap, Paint()..color = ghostRoof);
-      }
-
-      canvas.drawPath(
-        outer,
-        Paint()
-          ..color = outlineColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.6,
+        p,
+        Paint()..color = w.dir == _WallDir.south ? ghostPrimary : ghostDark,
       );
     }
+
+    if (roofH > 0) {
+      final apex = Offset(center.dx, center.dy - wallH - roofH);
+      for (int i = 0; i < 4; i++) {
+        final sl = Path()
+          ..moveTo(rc[i].dx, rc[i].dy)
+          ..lineTo(rc[(i + 1) & 3].dx, rc[(i + 1) & 3].dy)
+          ..lineTo(apex.dx, apex.dy)
+          ..close();
+        canvas.drawPath(sl, Paint()..color = i.isEven ? ghostRoof : ghostPrimary);
+      }
+    } else {
+      final cap = Path()
+        ..moveTo(rc[0].dx, rc[0].dy)
+        ..lineTo(rc[1].dx, rc[1].dy)
+        ..lineTo(rc[2].dx, rc[2].dy)
+        ..lineTo(rc[3].dx, rc[3].dy)
+        ..close();
+      canvas.drawPath(cap, Paint()..color = ghostRoof);
+    }
+
+    canvas.drawPath(
+      outer,
+      Paint()
+        ..color = outlineColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6,
+    );
 
     final statusText = !terrainOk
         ? 'Terreno bloqueado'

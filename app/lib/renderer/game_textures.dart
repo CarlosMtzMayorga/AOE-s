@@ -28,6 +28,8 @@ class GameTextures {
   ui.Image? stoneWall;
   ui.Image? marbleWall;
   ui.Image? plasterTimber;
+  ui.Image? woodTimber;
+  ui.Image? shingleRoof;
   ui.Image? terracottaRoof;
   ui.Image? goldRoof;
 
@@ -38,17 +40,7 @@ class GameTextures {
   ui.Image? mythicSheet;
   ui.Image? cavalrySprite;
 
-  // Pre-rendered 3D isometric world sprites (4-angle Town Centers & Houses + buildings + nature)
-  final List<ui.Image?> tcArchaicAngles = <ui.Image?>[null, null, null, null];
-  final List<ui.Image?> tcClassicalAngles = <ui.Image?>[null, null, null, null];
-  ui.Image? tcCastle;
-  final List<ui.Image?> houseAngles = <ui.Image?>[null, null, null, null];
-  final List<ui.Image?> houseUpgAngles = <ui.Image?>[null, null, null, null];
-  ui.Image? barracksSprite;
-  ui.Image? archerySprite;
-  ui.Image? blacksmithSprite;
-  ui.Image? towerWoodSprite;
-  ui.Image? towerStoneSprite;
+  // Pre-rendered 3D isometric nature sprites (Blender 3D trees, berry bushes, sculpted gold rocks)
   final List<ui.Image?> treeSprites = <ui.Image?>[null, null, null, null];
   ui.Image? bushSprite;
   ui.Image? goldRockSprite;
@@ -81,11 +73,22 @@ class GameTextures {
       water = await _bakeWater(deep: true, seed: 505);
       shallowWater = await _bakeWater(deep: false, seed: 606);
       cliffRock = await _bakeCliffRock(seed: 707);
-      stoneWall = await _bakeStoneMasonry(marble: false, seed: 808);
-      marbleWall = await _bakeStoneMasonry(marble: true, seed: 909);
-      plasterTimber = await _bakePlasterTimber(seed: 1010);
       terracottaRoof = await _bakeRoofTiles(gold: false, seed: 1111);
       goldRoof = await _bakeRoofTiles(gold: true, seed: 1212);
+
+      // Load real CC0 photographed PBR architectural textures for true 360° 3D buildings
+      stoneWall = await _loadAssetImage('assets/images/world/tex_stone.png') ??
+          await _bakeStoneMasonry(marble: false, seed: 808);
+      marbleWall = await _loadAssetImage('assets/images/world/tex_castle.png') ??
+          await _bakeStoneMasonry(marble: true, seed: 909);
+      plasterTimber =
+          await _loadAssetImage('assets/images/world/tex_timber_plaster.png') ??
+              await _bakePlasterTimber(seed: 1010);
+      woodTimber = await _loadAssetImage('assets/images/world/tex_wood.png') ??
+          plasterTimber;
+      shingleRoof =
+          await _loadAssetImage('assets/images/world/tex_shingle.png') ??
+              terracottaRoof;
 
       // Load 3D-rendered isometric unit sprite sheets
       villagerSheet = await _loadAssetImage('assets/images/units/villager_sheet.png');
@@ -94,19 +97,7 @@ class GameTextures {
       mythicSheet = await _loadAssetImage('assets/images/units/mythic_sheet.png');
       cavalrySprite = await _loadAssetImage('assets/images/units/cavalry.png');
 
-      // Load 4-angle 3D Town Centers & Houses + single-angle buildings + nature
-      for (int q = 0; q < 4; q++) {
-        tcArchaicAngles[q] = await _loadAssetImage('assets/images/world/tc_archaic_$q.png');
-        tcClassicalAngles[q] = await _loadAssetImage('assets/images/world/tc_classical_$q.png');
-        houseAngles[q] = await _loadAssetImage('assets/images/world/house_$q.png');
-        houseUpgAngles[q] = await _loadAssetImage('assets/images/world/house_upg_$q.png');
-      }
-      tcCastle = await _loadAssetImage('assets/images/world/tc_castle.png');
-      barracksSprite = await _loadAssetImage('assets/images/world/barracks.png');
-      archerySprite = await _loadAssetImage('assets/images/world/archery.png');
-      blacksmithSprite = await _loadAssetImage('assets/images/world/blacksmith.png');
-      towerWoodSprite = await _loadAssetImage('assets/images/world/tower_wood.png');
-      towerStoneSprite = await _loadAssetImage('assets/images/world/tower_stone.png');
+      // Load 3D-rendered isometric nature sprites
       treeSprites[0] = await _loadAssetImage('assets/images/world/tree_0.png');
       treeSprites[1] = await _loadAssetImage('assets/images/world/tree_1.png');
       treeSprites[2] = await _loadAssetImage('assets/images/world/tree_2.png');
