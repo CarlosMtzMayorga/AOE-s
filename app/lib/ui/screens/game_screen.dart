@@ -59,6 +59,9 @@ class _GameScreenState extends State<GameScreen>
   double _animClock = 0.0;
   Duration _lastFrameTime = Duration.zero;
   double _simAccumulator = 0.0;
+  double _hudAccumulator = 0.0;
+  final ValueNotifier<int> _repaintTick = ValueNotifier<int>(0);
+  late final IsoWorldPainter _worldPainter;
 
   // Multi-touch pan / zoom / smooth 360° orbit + marquee box
   int _activePointers = 0;
@@ -94,6 +97,17 @@ class _GameScreenState extends State<GameScreen>
       if (mounted) setState(() {});
     });
     _sim = RtsSimulation.create(widget.matchConfig);
+    _worldPainter = IsoWorldPainter(
+      sim: _sim,
+      camera: _camera,
+      selectedUnitIds: _selectedUnitIds,
+      getSelectedBuildingId: () => _selectedBuildingId,
+      getSelectionBox: () => _selectionBox,
+      getPlacementMode: () => _placementMode,
+      getPlacementTile: () => _placementTile,
+      getAnimClock: () => _animClock,
+      repaint: _repaintTick,
+    );
 
     // Center camera on local player's Town Center
     final myTc = _sim.buildings
@@ -139,6 +153,7 @@ class _GameScreenState extends State<GameScreen>
   @override
   void dispose() {
     _ticker.dispose();
+    _repaintTick.dispose();
     _keyboardFocus.dispose();
     _turnSub?.cancel();
     _statusSub?.cancel();
@@ -202,7 +217,15 @@ class _GameScreenState extends State<GameScreen>
 
     SoundManager.instance.drainAndPlay(_sim.pendingSounds);
 
-    if (mounted) setState(() {});
+    // Repaint ONLY the 2.5D world canvas at full 60 FPS (zero full-Scaffold rebuilds!)
+    _repaintTick.value++;
+
+    // Sync Flutter HUD overlays cleanly at ~6 Hz (or immediately on match over)
+    _hudAccumulator += dt;
+    if (mounted && (_hudAccumulator >= 0.16 || _sim.isMatchOver)) {
+      _hudAccumulator = 0.0;
+      setState(() {});
+    }
   }
 
   void _issueCommand(GameCommand cmd) {
@@ -835,17 +858,10 @@ class _GameScreenState extends State<GameScreen>
                     onScaleStart: _handleScaleStart,
                     onScaleUpdate: _handleScaleUpdate,
                     onScaleEnd: _handleScaleEnd,
-                    child: CustomPaint(
-                      size: _viewportSize,
-                      painter: IsoWorldPainter(
-                        sim: _sim,
-                        camera: _camera,
-                        selectedUnitIds: _selectedUnitIds,
-                        selectedBuildingId: _selectedBuildingId,
-                        selectionBox: _selectionBox,
-                        placementMode: _placementMode,
-                        placementTile: _placementTile,
-                        animClock: _animClock,
+                    child: RepaintBoundary(
+                      child: CustomPaint(
+                        size: _viewportSize,
+                        painter: _worldPainter,
                       ),
                     ),
                   ),

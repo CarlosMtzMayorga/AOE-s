@@ -280,7 +280,7 @@ class UnitPainter {
           : 0.0;
       final drawSize = 62.0 * zoom;
       final paint = Paint()
-        ..filterQuality = FilterQuality.medium
+        ..filterQuality = FilterQuality.low
         ..color = Colors.white.withValues(alpha: alpha);
       if (u.hitFlashTimer > 0) {
         paint.colorFilter =
@@ -359,7 +359,7 @@ class UnitPainter {
     );
 
     final paint = Paint()
-      ..filterQuality = FilterQuality.medium
+      ..filterQuality = FilterQuality.low
       ..color = Colors.white.withValues(alpha: alpha);
     if (u.hitFlashTimer > 0) {
       paint.colorFilter =

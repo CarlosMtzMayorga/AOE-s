@@ -25,22 +25,42 @@ class IsoWorldPainter extends CustomPainter {
   final RtsSimulation sim;
   final IsoCamera camera;
   final Set<int> selectedUnitIds;
-  final int? selectedBuildingId;
-  final Rect? selectionBox;
-  final BuildingType? placementMode;
-  final (int, int)? placementTile;
-  final double animClock;
+  final int? Function() getSelectedBuildingId;
+  final Rect? Function() getSelectionBox;
+  final BuildingType? Function() getPlacementMode;
+  final (int, int)? Function() getPlacementTile;
+  final double Function() getAnimClock;
 
   IsoWorldPainter({
     required this.sim,
     required this.camera,
     required this.selectedUnitIds,
-    required this.selectedBuildingId,
-    required this.selectionBox,
-    required this.placementMode,
-    required this.placementTile,
-    required this.animClock,
+    required this.getSelectedBuildingId,
+    required this.getSelectionBox,
+    required this.getPlacementMode,
+    required this.getPlacementTile,
+    required this.getAnimClock,
+    super.repaint,
   });
+
+  // Per-frame live snapshots & disposable native GPU ImageShader cache (ZERO leaks!)
+  double _clock = 0.0;
+  final Map<ui.Image, ui.ImageShader> _buildingShaders = <ui.Image, ui.ImageShader>{};
+  final List<ui.ImageShader> _frameShaders = <ui.ImageShader>[];
+
+  double get animClock => _clock;
+
+  ui.ImageShader _trackShader(ui.Image img, Float64List m) {
+    final s = GameTextures.shaderFor(img, m);
+    _frameShaders.add(s);
+    return s;
+  }
+
+  /// Returns a per-frame shared world-locked ImageShader for building PBR textures
+  /// (at most ~6 native shaders total per frame instead of 250+, all disposed cleanly!).
+  ui.ImageShader _buildingShaderFor(ui.Image img, Float64List buildingMat) {
+    return _buildingShaders.putIfAbsent(img, () => _trackShader(img, buildingMat));
+  }
 
   /// Projects the 4 world-fixed rectangle corners in clockwise world order:
   /// [0]=NW(x0,y0), [1]=NE(x1,y0), [2]=SE(x1,y1), [3]=SW(x0,y1).
@@ -76,133 +96,168 @@ class IsoWorldPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = const Color(0xFF141820),
-    );
+    _clock = getAnimClock();
+    final selectedBuildingId = getSelectedBuildingId();
+    final selectionBox = getSelectionBox();
+    final placementMode = getPlacementMode();
+    final placementTile = getPlacementTile();
 
-    final bounds = camera.visibleTileBounds(size);
-    final fog = sim.fogForTeam(sim.localTeam);
+    _frameShaders.clear();
+    _buildingShaders.clear();
 
-    // 1. World-locked textured isometric terrain layer
-    _drawTerrain(canvas, size, bounds, fog);
-
-    // 2. Depth-sorted 2.5D drawables (resources, buildings, units)
-    final drawables = <_DrawableItem>[];
-
-    for (final r in sim.resources) {
-      if (r.isDepleted) continue;
-      if (r.tileX < bounds.minX - 2 ||
-          r.tileX > bounds.maxX + 2 ||
-          r.tileY < bounds.minY - 2 ||
-          r.tileY > bounds.maxY + 2) {
-        continue;
-      }
-      final f = sim.fogStateAt(sim.localTeam, r.tileX, r.tileY);
-      if (f == 0) continue;
-      drawables.add(_DrawableItem(
-        depth: camera.depthOf(r.x, r.y),
-        draw: (c) => _drawResource(c, size, r, dimmed: f == 1),
-      ));
-    }
-
-    for (final b in sim.buildings) {
-      if (!b.isAlive) continue;
-      if (b.tileX + b.tileSize < bounds.minX - 3 ||
-          b.tileX > bounds.maxX + 3 ||
-          b.tileY + b.tileSize < bounds.minY - 3 ||
-          b.tileY > bounds.maxY + 3) {
-        continue;
-      }
-      final isAlly = !sim.areEnemies(sim.config.localPlayerId, b.playerId);
-      final f = sim.fogStateAt(sim.localTeam, b.tileX, b.tileY);
-      if (!isAlly && f == 0) continue;
-      drawables.add(_DrawableItem(
-        depth: camera.depthOf(b.centerX, b.centerY) + b.tileSize * 0.2,
-        draw: (c) => _drawBuilding(
-          c,
-          size,
-          b,
-          selected: selectedBuildingId == b.id,
-          dimmed: !isAlly && f == 1,
-        ),
-      ));
-    }
-
-    for (final u in sim.units) {
-      if (u.isDeadAndGone) continue;
-      if (u.x < bounds.minX - 2 ||
-          u.x > bounds.maxX + 2 ||
-          u.y < bounds.minY - 2 ||
-          u.y > bounds.maxY + 2) {
-        continue;
-      }
-      final isAlly = !sim.areEnemies(sim.config.localPlayerId, u.playerId);
-      if (!isAlly && !sim.isVisibleToTeam(sim.localTeam, u.x, u.y)) continue;
-      drawables.add(_DrawableItem(
-        depth: camera.depthOf(u.x, u.y) + 0.15,
-        draw: (c) => _drawUnit(
-          c,
-          size,
-          u,
-          selected: selectedUnitIds.contains(u.id),
-        ),
-      ));
-    }
-
-    drawables.sort((a, b) => a.depth.compareTo(b.depth));
-    for (final item in drawables) {
-      item.draw(canvas);
-    }
-
-    // 2b. Subtle X-ray halo for allied units behind tall buildings/trees
-    _drawOccludedAllyHints(canvas, size, bounds);
-
-    // 3. Projectiles
-    _drawProjectiles(canvas, size);
-
-    // 4. Visual effects
-    _drawEffects(canvas, size);
-
-    // 4b. Waiting-for-resources Planned Building Blueprints!
-    _drawPlannedBlueprints(canvas, size);
-
-    // 5. Full 2.5D translucent Green/Amber/Red Ghost Building Placement Preview
-    if (placementMode != null && placementTile != null) {
-      _drawPlacementPreview(canvas, size, placementMode!, placementTile!);
-    }
-
-    // 6. Fog of war shroud overlay
-    _drawFogOverlay(canvas, size, bounds, fog);
-
-    // 7. Rally point line
-    if (selectedBuildingId != null) {
-      final b = sim.findBuildingById(selectedBuildingId!);
-      if (b != null &&
-          b.isAlive &&
-          b.playerId == sim.config.localPlayerId &&
-          b.spec.trainableUnits.isNotEmpty) {
-        _drawRallyLine(canvas, size, b);
-      }
-    }
-
-    // 8. Marquee multi-selection box
-    if (selectionBox != null) {
+    try {
       canvas.drawRect(
-        selectionBox!,
-        Paint()..color = const Color(0x33FFD54F),
+        Offset.zero & size,
+        Paint()..color = const Color(0xFF141820),
       );
-      canvas.drawRect(
-        selectionBox!,
-        Paint()
-          ..color = const Color(0xEEFFD54F)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0,
-      );
+
+      final bounds = camera.visibleTileBounds(size);
+      final fog = sim.fogForTeam(sim.localTeam);
+
+      // Precompute ONE shared world-locked matrix for all 3D building PBR textures this frame
+      final buildingTexMat = camera.terrainShaderMatrix(size, texelsPerTile: 34.0);
+
+      // 1. Batched world-locked textured isometric terrain layer (7 draw calls total!)
+      _drawTerrain(canvas, size, bounds, fog);
+
+      // 2. Depth-sorted 2.5D drawables (resources, buildings, units)
+      final drawables = <_DrawableItem>[];
+
+      for (final r in sim.resources) {
+        if (r.isDepleted) continue;
+        if (r.tileX < bounds.minX - 2 ||
+            r.tileX > bounds.maxX + 2 ||
+            r.tileY < bounds.minY - 2 ||
+            r.tileY > bounds.maxY + 2) {
+          continue;
+        }
+        final f = sim.fogStateAt(sim.localTeam, r.tileX, r.tileY);
+        if (f == 0) continue;
+        drawables.add(_DrawableItem(
+          depth: camera.depthOf(r.x, r.y),
+          draw: (c) => _drawResource(c, size, r, dimmed: f == 1),
+        ));
+      }
+
+      for (final b in sim.buildings) {
+        if (!b.isAlive) continue;
+        if (b.tileX + b.tileSize < bounds.minX - 3 ||
+            b.tileX > bounds.maxX + 3 ||
+            b.tileY + b.tileSize < bounds.minY - 3 ||
+            b.tileY > bounds.maxY + 3) {
+          continue;
+        }
+        final isAlly = !sim.areEnemies(sim.config.localPlayerId, b.playerId);
+        final f = sim.fogStateAt(sim.localTeam, b.tileX, b.tileY);
+        if (!isAlly && f == 0) continue;
+        drawables.add(_DrawableItem(
+          depth: camera.depthOf(b.centerX, b.centerY) + b.tileSize * 0.2,
+          draw: (c) => _drawBuilding(
+            c,
+            size,
+            b,
+            selected: selectedBuildingId == b.id,
+            dimmed: !isAlly && f == 1,
+            buildingTexMat: buildingTexMat,
+          ),
+        ));
+      }
+
+      for (final u in sim.units) {
+        if (u.isDeadAndGone) continue;
+        if (u.x < bounds.minX - 2 ||
+            u.x > bounds.maxX + 2 ||
+            u.y < bounds.minY - 2 ||
+            u.y > bounds.maxY + 2) {
+          continue;
+        }
+        final isAlly = !sim.areEnemies(sim.config.localPlayerId, u.playerId);
+        if (!isAlly && !sim.isVisibleToTeam(sim.localTeam, u.x, u.y)) continue;
+        drawables.add(_DrawableItem(
+          depth: camera.depthOf(u.x, u.y) + 0.15,
+          draw: (c) => _drawUnit(
+            c,
+            size,
+            u,
+            selected: selectedUnitIds.contains(u.id),
+          ),
+        ));
+      }
+
+      drawables.sort((a, b) => a.depth.compareTo(b.depth));
+      for (final item in drawables) {
+        item.draw(canvas);
+      }
+
+      // 2b. Subtle X-ray halo for allied units behind tall buildings/trees
+      _drawOccludedAllyHints(canvas, size, bounds);
+
+      // 3. Projectiles
+      _drawProjectiles(canvas, size);
+
+      // 4. Visual effects
+      _drawEffects(canvas, size);
+
+      // 4b. Waiting-for-resources Planned Building Blueprints!
+      _drawPlannedBlueprints(canvas, size);
+
+      // 5. Full 2.5D translucent Green/Amber/Red Ghost Building Placement Preview
+      if (placementMode != null && placementTile != null) {
+        _drawPlacementPreview(canvas, size, placementMode, placementTile);
+      }
+
+      // 6. Batched Fog of war shroud overlay (1 draw call!)
+      _drawFogOverlay(canvas, size, bounds, fog);
+
+      // 7. Rally point line
+      if (selectedBuildingId != null) {
+        final b = sim.findBuildingById(selectedBuildingId);
+        if (b != null &&
+            b.isAlive &&
+            b.playerId == sim.config.localPlayerId &&
+            b.spec.trainableUnits.isNotEmpty) {
+          _drawRallyLine(canvas, size, b);
+        }
+      }
+
+      // 8. Marquee multi-selection box
+      if (selectionBox != null) {
+        canvas.drawRect(
+          selectionBox,
+          Paint()..color = const Color(0x33FFD54F),
+        );
+        canvas.drawRect(
+          selectionBox,
+          Paint()
+            ..color = const Color(0xEEFFD54F)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2.0,
+        );
+      }
+    } finally {
+      // Explicitly free every native Skia/WebGL ImageShader allocated this frame -> ZERO memory leak!
+      for (final s in _frameShaders) {
+        s.dispose();
+      }
+      _frameShaders.clear();
+      _buildingShaders.clear();
     }
   }
 
-  // ==================== WORLD-LOCKED TEXTURED TERRAIN ====================
+  // ==================== BATCHED WORLD-LOCKED TEXTURED TERRAIN ====================
+
+  void _addExpandedQuad(Path path, List<Offset> pts, double pad) {
+    final cx = (pts[0].dx + pts[2].dx) * 0.5;
+    final cy = (pts[0].dy + pts[2].dy) * 0.5;
+    double ex(Offset p) => p.dx + (p.dx >= cx ? pad : -pad);
+    double ey(Offset p) => p.dy + (p.dy >= cy ? pad : -pad);
+    path
+      ..moveTo(ex(pts[0]), ey(pts[0]))
+      ..lineTo(ex(pts[1]), ey(pts[1]))
+      ..lineTo(ex(pts[2]), ey(pts[2]))
+      ..lineTo(ex(pts[3]), ey(pts[3]))
+      ..close();
+  }
 
   void _drawTerrain(
     Canvas canvas,
@@ -213,7 +268,7 @@ class IsoWorldPainter extends CustomPainter {
     final tex = GameTextures.instance;
     final z = camera.zoom;
 
-    // Precompute world-locked ImageShaders once per frame (zero texture swimming!)
+    // Precompute world-locked ImageShaders ONCE per frame (tracked & disposed in paint())
     final landMat = camera.terrainShaderMatrix(size, texelsPerTile: 44.0);
     final waterMat = camera.terrainShaderMatrix(
       size,
@@ -223,19 +278,21 @@ class IsoWorldPainter extends CustomPainter {
     );
 
     final terrainPaints = <TerrainType, Paint>{};
+    final terrainPaths = <TerrainType, Path>{};
     void regTerrain(TerrainType t, ui.Image? img, Color fallback, Float64List m) {
       final p = Paint()..style = PaintingStyle.fill;
       if (img != null) {
-        p.shader = GameTextures.shaderFor(img, m);
+        p.shader = _trackShader(img, m);
       } else {
         p.color = fallback;
       }
       terrainPaints[t] = p;
+      terrainPaths[t] = Path();
     }
 
-    regTerrain(TerrainType.grass, tex.grass, const Color(0xFF6B9847), landMat);
+    regTerrain(TerrainType.grass, tex.grass, const Color(0xFF6F8442), landMat);
     regTerrain(
-        TerrainType.grassLush, tex.grassLush, const Color(0xFF56853C), landMat);
+        TerrainType.grassLush, tex.grassLush, const Color(0xFF546D33), landMat);
     regTerrain(TerrainType.dirt, tex.dirt, const Color(0xFFB39463), landMat);
     regTerrain(TerrainType.sand, tex.sand, const Color(0xFFD9C086), landMat);
     regTerrain(TerrainType.shallowWater, tex.shallowWater,
@@ -244,8 +301,11 @@ class IsoWorldPainter extends CustomPainter {
     regTerrain(
         TerrainType.cliff, tex.cliffRock, const Color(0xFF6A6258), landMat);
 
-    final shadeOverlay = Paint()..style = PaintingStyle.fill;
-    final detailPaint = Paint()..style = PaintingStyle.fill;
+    final elevLightPath = Path();
+    final elevDarkPath = Path();
+    final cliffPeakPath = Path();
+    final waveSpecs = <Offset>[];
+    final flowerSpecs = <Offset>[];
 
     for (int ty = bounds.minY; ty <= bounds.maxY; ty++) {
       for (int tx = bounds.minX; tx <= bounds.maxX; tx++) {
@@ -262,32 +322,14 @@ class IsoWorldPainter extends CustomPainter {
           size,
         );
 
-        final path = Path()
-          ..moveTo(pts[0].dx, pts[0].dy)
-          ..lineTo(pts[1].dx, pts[1].dy)
-          ..lineTo(pts[2].dx, pts[2].dy)
-          ..lineTo(pts[3].dx, pts[3].dy)
-          ..close();
+        // 0.6px outward pad eliminates sub-pixel rotation gaps with ZERO stroke draw calls!
+        _addExpandedQuad(terrainPaths[terrain]!, pts, 0.6);
 
-        final paint = terrainPaints[terrain]!;
-        canvas.drawPath(path, paint);
-        // Subtle 0.8px matching hairline prevents sub-pixel rotation gaps
-        canvas.drawPath(
-          path,
-          Paint()
-            ..shader = paint.shader
-            ..color = paint.color
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.8,
-        );
-
-        // Soft organic elevation lighting tint over texture
         final elevDelta = (elev - 0.5) * 0.22;
-        if (elevDelta.abs() > 0.02 && terrain != TerrainType.water) {
-          shadeOverlay.color = elevDelta > 0
-              ? Colors.white.withValues(alpha: elevDelta.clamp(0.0, 0.12))
-              : Colors.black.withValues(alpha: (-elevDelta).clamp(0.0, 0.14));
-          canvas.drawPath(path, shadeOverlay);
+        if (terrain != TerrainType.water && elevDelta > 0.04) {
+          _addExpandedQuad(elevLightPath, pts, 0.3);
+        } else if (terrain != TerrainType.water && elevDelta < -0.04) {
+          _addExpandedQuad(elevDarkPath, pts, 0.3);
         }
 
         final cx = (pts[0].dx + pts[2].dx) * 0.5;
@@ -295,42 +337,63 @@ class IsoWorldPainter extends CustomPainter {
 
         if (terrain == TerrainType.water || terrain == TerrainType.shallowWater) {
           final wavePhase = math.sin(animClock * 2.4 + tx * 0.7 + ty * 0.5);
-          if (wavePhase > 0.25) {
-            detailPaint.color = const Color(0x66D8F8FF);
-            canvas.drawOval(
-              Rect.fromCenter(
-                center: Offset(cx + wavePhase * 5 * z, cy),
-                width: 15 * z,
-                height: 3.2 * z,
-              ),
-              detailPaint,
-            );
+          if (wavePhase > 0.35) {
+            waveSpecs.add(Offset(cx + wavePhase * 5 * z, cy));
           }
         } else if (terrain == TerrainType.cliff) {
           final peak = Offset(cx, cy - 16 * z);
-          final cliffPoly = Path()
+          cliffPeakPath
             ..moveTo(pts[0].dx, pts[0].dy)
             ..lineTo(peak.dx, peak.dy)
             ..lineTo(pts[2].dx, pts[2].dy)
             ..lineTo(pts[3].dx, pts[3].dy)
             ..close();
-          canvas.drawPath(cliffPoly, terrainPaints[TerrainType.cliff]!);
-          canvas.drawPath(
-            cliffPoly,
-            Paint()
-              ..color = const Color(0x44221C16)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.2 * z,
-          );
-        } else {
-          final decor = sim.map.tileDecor[idx];
-          if (decor == 2 && z > 0.75) {
-            detailPaint.color = const Color(0xCCFFE082);
-            canvas.drawCircle(Offset(cx + 4 * z, cy - 1 * z), 1.6 * z, detailPaint);
-            detailPaint.color = const Color(0xCCFFFFFF);
-            canvas.drawCircle(Offset(cx - 3 * z, cy + 3 * z), 1.3 * z, detailPaint);
-          }
+        } else if (z > 0.80 && sim.map.tileDecor[idx] == 2) {
+          flowerSpecs.add(Offset(cx, cy));
         }
+      }
+    }
+
+    // Draw all 7 terrain layers in ONLY 7 batched GPU draw calls!
+    for (final t in TerrainType.values) {
+      final path = terrainPaths[t];
+      if (path != null) {
+        canvas.drawPath(path, terrainPaints[t]!);
+      }
+    }
+
+    // 2 batched elevation shading passes
+    canvas.drawPath(elevLightPath, Paint()..color = const Color(0x16FFFFFF));
+    canvas.drawPath(elevDarkPath, Paint()..color = const Color(0x1C000000));
+
+    // Batched cliff peaks
+    canvas.drawPath(cliffPeakPath, terrainPaints[TerrainType.cliff]!);
+    canvas.drawPath(
+      cliffPeakPath,
+      Paint()
+        ..color = const Color(0x44221C16)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1 * z,
+    );
+
+    // Water caustic glints
+    if (waveSpecs.isNotEmpty) {
+      final wp = Paint()..color = const Color(0x55D8F8FF);
+      for (final w in waveSpecs) {
+        canvas.drawOval(
+          Rect.fromCenter(center: w, width: 14 * z, height: 3.0 * z),
+          wp,
+        );
+      }
+    }
+
+    // Tiny sunlit wildflower flecks when zoomed in
+    if (flowerSpecs.isNotEmpty) {
+      final flA = Paint()..color = const Color(0xCCFFE082);
+      final flB = Paint()..color = const Color(0xCCFFFFFF);
+      for (final fl in flowerSpecs) {
+        canvas.drawCircle(Offset(fl.dx + 4 * z, fl.dy - 1 * z), 1.5 * z, flA);
+        canvas.drawCircle(Offset(fl.dx - 3 * z, fl.dy + 3 * z), 1.2 * z, flB);
       }
     }
   }
@@ -349,7 +412,7 @@ class IsoWorldPainter extends CustomPainter {
     final s = z * (0.76 + 0.24 * fullness);
     final tex = GameTextures.instance;
 
-    final spritePaint = Paint()..filterQuality = FilterQuality.medium;
+    final spritePaint = Paint()..filterQuality = FilterQuality.low;
     if (dimmed) {
       spritePaint.colorFilter = const ColorFilter.mode(
         Color(0x660B111C),
@@ -363,7 +426,6 @@ class IsoWorldPainter extends CustomPainter {
         final treeImg = tex.treeSprites[treeIdx];
         if (treeImg != null) {
           // 3D Blender trees already contain soft baked directional cast shadows!
-          // Add gentle organic wind sway anchored at the trunk base so forests feel alive.
           final aspect = treeImg.width / treeImg.height;
           final targetH = 88.0 * s;
           final targetW = targetH * aspect;
@@ -380,17 +442,18 @@ class IsoWorldPainter extends CustomPainter {
             treeImg.width.toDouble(),
             treeImg.height.toDouble(),
           );
-          final windSkew =
-              math.sin(animClock * 1.45 + r.x * 0.45 + r.y * 0.35) * 0.032;
-          canvas.save();
-          canvas.translate(pos.dx, bottomY);
-          canvas.skew(windSkew, 0);
-          if (r.id.isOdd) {
-            canvas.scale(-1, 1);
+          if (z > 0.78) {
+            final windSkew =
+                math.sin(animClock * 1.45 + r.x * 0.45 + r.y * 0.35) * 0.026;
+            canvas.save();
+            canvas.translate(pos.dx, bottomY);
+            canvas.skew(windSkew, 0);
+            canvas.translate(-pos.dx, -bottomY);
+            canvas.drawImageRect(treeImg, src, dst, spritePaint);
+            canvas.restore();
+          } else {
+            canvas.drawImageRect(treeImg, src, dst, spritePaint);
           }
-          canvas.translate(-pos.dx, -bottomY);
-          canvas.drawImageRect(treeImg, src, dst, spritePaint);
-          canvas.restore();
           return;
         }
 
@@ -631,6 +694,7 @@ class IsoWorldPainter extends CustomPainter {
     required double roofH,
     required _RoofStyle roofStyle,
     required double z,
+    required Float64List buildingTexMat,
     ui.Image? wallTex,
     required Color fallbackWall,
     ui.Image? roofTex,
@@ -642,7 +706,11 @@ class IsoWorldPainter extends CustomPainter {
     final baseCorners = _worldCorners(x0, y0, x1, y1, size);
     final bc = baseCorners.map((p) => Offset(p.dx, p.dy - z0)).toList();
     final rc = bc.map((p) => Offset(p.dx, p.dy - wallH)).toList();
-    final span = math.max(x1 - x0, y1 - y0).clamp(0.4, 4.0);
+
+    final ui.ImageShader? wallShader =
+        wallTex != null ? _buildingShaderFor(wallTex, buildingTexMat) : null;
+    final ui.ImageShader? roofShader =
+        roofTex != null ? _buildingShaderFor(roofTex, buildingTexMat) : null;
 
     // 4 world-locked walls: N(0->1), E(1->2), S(2->3), W(3->0)
     final wallDefs = [
@@ -664,17 +732,8 @@ class IsoWorldPainter extends CustomPainter {
         ..close();
 
       final wp = Paint();
-      if (wallTex != null) {
-        wp.shader = GameTextures.shaderFor(
-          wallTex,
-          IsoCamera.wallShaderMatrix(
-            pA: w.a,
-            pB: w.b,
-            wallH: wallH,
-            zoom: z,
-            tileSpan: span,
-          ),
-        );
+      if (wallShader != null) {
+        wp.shader = wallShader;
       } else {
         wp.color = fallbackWall;
       }
@@ -739,11 +798,8 @@ class IsoWorldPainter extends CustomPainter {
         ..lineTo(rc[3].dx, rc[3].dy)
         ..close();
       final cp = Paint();
-      if (wallTex != null) {
-        cp.shader = GameTextures.shaderFor(
-          wallTex,
-          camera.terrainShaderMatrix(size, texelsPerTile: 38.0),
-        );
+      if (wallShader != null) {
+        cp.shader = wallShader;
       } else {
         cp.color = fallbackWall;
       }
@@ -758,7 +814,6 @@ class IsoWorldPainter extends CustomPainter {
       );
 
       if (roofStyle == _RoofStyle.battlements) {
-        // 3D crenelated corner merlons sorted back-to-front!
         final merlonPts = [
           (pt: rc[0], d: camera.depthOf(x0, y0)),
           (pt: rc[1], d: camera.depthOf(x1, y0)),
@@ -770,24 +825,22 @@ class IsoWorldPainter extends CustomPainter {
           (pt: Offset.lerp(rc[3], rc[0], 0.5)!, d: camera.depthOf(x0, (y0 + y1) * 0.5)),
         ]..sort((a, b) => a.d.compareTo(b.d));
         final merlonColor = corniceColor ?? const Color(0xFF9C9385);
+        final mp = Paint()..color = merlonColor;
+        final ms = Paint()
+          ..color = const Color(0x882E261E)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8 * z;
         for (final m in merlonPts) {
           final rect = Rect.fromCenter(
             center: Offset(m.pt.dx, m.pt.dy - 2.6 * z),
             width: 5.2 * z,
             height: 5.2 * z,
           );
-          canvas.drawRect(rect, Paint()..color = merlonColor);
-          canvas.drawRect(
-            rect,
-            Paint()
-              ..color = const Color(0x882E261E)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 0.8 * z,
-          );
+          canvas.drawRect(rect, mp);
+          canvas.drawRect(rect, ms);
         }
       }
     } else if (roofStyle == _RoofStyle.pyramid && roofH > 0.5) {
-      // Slight overhanging eaves for realistic medieval roofline!
       final eaves = rc
           .map((p) => Offset(
                 roofCenter.dx + (p.dx - roofCenter.dx) * 1.07,
@@ -809,17 +862,8 @@ class IsoWorldPainter extends CustomPainter {
           ..lineTo(apex.dx, apex.dy)
           ..close();
         final rp = Paint();
-        if (roofTex != null) {
-          rp.shader = GameTextures.shaderFor(
-            roofTex,
-            IsoCamera.wallShaderMatrix(
-              pA: sl.a,
-              pB: sl.b,
-              wallH: roofH,
-              zoom: z,
-              tileSpan: span,
-            ),
-          );
+        if (roofShader != null) {
+          rp.shader = roofShader;
         } else {
           rp.color = const Color(0xFF6B4E38);
         }
@@ -843,7 +887,6 @@ class IsoWorldPainter extends CustomPainter {
         );
       }
     } else if (roofStyle == _RoofStyle.gableX && roofH > 0.5) {
-      // Authentic medieval A-frame pitched gable roof (ridge runs West <-> East)!
       final eaves = rc
           .map((p) => Offset(
                 roofCenter.dx + (p.dx - roofCenter.dx) * 1.07,
@@ -860,7 +903,6 @@ class IsoWorldPainter extends CustomPainter {
       );
 
       final roofFaces = <({double facing, void Function() draw})>[
-        // West gable triangle (facing -x)
         (
           facing: _faceFacing(-1, 0),
           draw: () {
@@ -870,17 +912,8 @@ class IsoWorldPainter extends CustomPainter {
               ..lineTo(ridgeW.dx, ridgeW.dy)
               ..close();
             final gp = Paint();
-            if (wallTex != null) {
-              gp.shader = GameTextures.shaderFor(
-                wallTex,
-                IsoCamera.wallShaderMatrix(
-                  pA: rc[3],
-                  pB: rc[0],
-                  wallH: roofH,
-                  zoom: z,
-                  tileSpan: span,
-                ),
-              );
+            if (wallShader != null) {
+              gp.shader = wallShader;
             } else {
               gp.color = fallbackWall;
             }
@@ -895,7 +928,6 @@ class IsoWorldPainter extends CustomPainter {
             );
           }
         ),
-        // East gable triangle (facing +x)
         (
           facing: _faceFacing(1, 0),
           draw: () {
@@ -905,17 +937,8 @@ class IsoWorldPainter extends CustomPainter {
               ..lineTo(ridgeE.dx, ridgeE.dy)
               ..close();
             final gp = Paint();
-            if (wallTex != null) {
-              gp.shader = GameTextures.shaderFor(
-                wallTex,
-                IsoCamera.wallShaderMatrix(
-                  pA: rc[1],
-                  pB: rc[2],
-                  wallH: roofH,
-                  zoom: z,
-                  tileSpan: span,
-                ),
-              );
+            if (wallShader != null) {
+              gp.shader = wallShader;
             } else {
               gp.color = fallbackWall;
             }
@@ -930,7 +953,6 @@ class IsoWorldPainter extends CustomPainter {
             );
           }
         ),
-        // North roof slope (facing -y)
         (
           facing: _faceFacing(0, -1),
           draw: () {
@@ -941,17 +963,8 @@ class IsoWorldPainter extends CustomPainter {
               ..lineTo(ridgeW.dx, ridgeW.dy)
               ..close();
             final rp = Paint();
-            if (roofTex != null) {
-              rp.shader = GameTextures.shaderFor(
-                roofTex,
-                IsoCamera.wallShaderMatrix(
-                  pA: eaves[0],
-                  pB: eaves[1],
-                  wallH: roofH,
-                  zoom: z,
-                  tileSpan: span,
-                ),
-              );
+            if (roofShader != null) {
+              rp.shader = roofShader;
             } else {
               rp.color = const Color(0xFF5D4030);
             }
@@ -967,7 +980,6 @@ class IsoWorldPainter extends CustomPainter {
             );
           }
         ),
-        // South roof slope (facing +y)
         (
           facing: _faceFacing(0, 1),
           draw: () {
@@ -978,17 +990,8 @@ class IsoWorldPainter extends CustomPainter {
               ..lineTo(ridgeE.dx, ridgeE.dy)
               ..close();
             final rp = Paint();
-            if (roofTex != null) {
-              rp.shader = GameTextures.shaderFor(
-                roofTex,
-                IsoCamera.wallShaderMatrix(
-                  pA: eaves[2],
-                  pB: eaves[3],
-                  wallH: roofH,
-                  zoom: z,
-                  tileSpan: span,
-                ),
-              );
+            if (roofShader != null) {
+              rp.shader = roofShader;
             } else {
               rp.color = const Color(0xFF6B4C38);
             }
@@ -1017,6 +1020,7 @@ class IsoWorldPainter extends CustomPainter {
     BuildingEntity b, {
     required bool selected,
     required bool dimmed,
+    required Float64List buildingTexMat,
   }) {
     final owner = sim.players[b.playerId]!;
     final palette =
@@ -1065,10 +1069,7 @@ class IsoWorldPainter extends CustomPainter {
     );
     final padPaint = Paint();
     if (tex.stoneWall != null) {
-      padPaint.shader = GameTextures.shaderFor(
-        tex.stoneWall!,
-        camera.terrainShaderMatrix(size, texelsPerTile: 38.0),
-      );
+      padPaint.shader = _buildingShaderFor(tex.stoneWall!, buildingTexMat);
     } else {
       padPaint.color = const Color(0xFF7D7466);
     }
@@ -1113,6 +1114,7 @@ class IsoWorldPainter extends CustomPainter {
         roofH: 0,
         roofStyle: _RoofStyle.battlements,
         z: z,
+        buildingTexMat: buildingTexMat,
         wallTex: owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall,
         fallbackWall: const Color(0xFFA89F92),
         corniceColor: owner.age == AgeLevel.mythic
@@ -1253,6 +1255,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 0,
               roofStyle: _RoofStyle.flat,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.stoneWall,
               fallbackWall: const Color(0xFF7D7466),
             );
@@ -1271,6 +1274,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 24.0 * z * hFactor,
               roofStyle: _RoofStyle.gableX,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.plasterTimber,
               fallbackWall: const Color(0xFFCBBBA0),
               roofTex: tex.shingleRoof,
@@ -1298,6 +1302,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 13.0 * z * hFactor,
               roofStyle: _RoofStyle.pyramid,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.plasterTimber,
               fallbackWall: const Color(0xFFCBBBA0),
               roofTex: tex.shingleRoof,
@@ -1326,6 +1331,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 0,
               roofStyle: _RoofStyle.flat,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.stoneWall,
               fallbackWall: const Color(0xFF6B655D),
             );
@@ -1358,6 +1364,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 0,
               roofStyle: _RoofStyle.flat,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.stoneWall,
               fallbackWall: const Color(0xFF8C8478),
             );
@@ -1376,6 +1383,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 17.0 * z * hFactor,
               roofStyle: _RoofStyle.pyramid,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.plasterTimber,
               fallbackWall: const Color(0xFFD5C8B0),
               roofTex: tex.terracottaRoof,
@@ -1397,6 +1405,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 17.0 * z * hFactor,
               roofStyle: _RoofStyle.pyramid,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.plasterTimber,
               fallbackWall: const Color(0xFFD5C8B0),
               roofTex: tex.terracottaRoof,
@@ -1419,6 +1428,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 22.0 * z * hFactor,
               roofStyle: _RoofStyle.pyramid,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.marbleWall,
               fallbackWall: const Color(0xFFBEB6A8),
               roofTex: tex.shingleRoof,
@@ -1448,6 +1458,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 0,
               roofStyle: _RoofStyle.flat,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.stoneWall,
               fallbackWall: const Color(0xFF70695F),
             );
@@ -1480,6 +1491,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 0,
               roofStyle: _RoofStyle.battlements,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.marbleWall,
               fallbackWall: const Color(0xFFD5CCB8),
               corniceColor: const Color(0xFFD4A017),
@@ -1529,6 +1541,7 @@ class IsoWorldPainter extends CustomPainter {
                 roofH: 18.0 * z * hFactor,
                 roofStyle: _RoofStyle.pyramid,
                 z: z,
+        buildingTexMat: buildingTexMat,
                 wallTex: tex.marbleWall,
                 fallbackWall: const Color(0xFFD5CCB8),
                 roofTex: tex.goldRoof,
@@ -1551,6 +1564,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 26.0 * z * hFactor,
               roofStyle: _RoofStyle.pyramid,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.marbleWall,
               fallbackWall: const Color(0xFFE5DAC4),
               roofTex: tex.goldRoof,
@@ -1577,6 +1591,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: (isClassical ? 14.0 : 18.0) * z * hFactor,
             roofStyle: _RoofStyle.gableX,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: isClassical ? tex.stoneWall : tex.plasterTimber,
             fallbackWall: const Color(0xFFCBBBA0),
             roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
@@ -1608,6 +1623,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 14.0 * z * hFactor,
               roofStyle: _RoofStyle.pyramid,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: tex.plasterTimber,
               fallbackWall: const Color(0xFFD8C8AE),
               roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
@@ -1631,6 +1647,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 0,
             roofStyle: _RoofStyle.flat,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: tex.stoneWall,
             fallbackWall: const Color(0xFF6B655D),
           );
@@ -1663,6 +1680,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 15.0 * z * hFactor,
             roofStyle: _RoofStyle.gableX,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: isMythic ? tex.marbleWall : tex.stoneWall,
             fallbackWall: const Color(0xFF9C9385),
             roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
@@ -1702,6 +1720,7 @@ class IsoWorldPainter extends CustomPainter {
               roofH: 12.0 * z * hFactor,
               roofStyle: _RoofStyle.pyramid,
               z: z,
+        buildingTexMat: buildingTexMat,
               wallTex: isMythic ? tex.marbleWall : tex.stoneWall,
               fallbackWall: const Color(0xFF8C8478),
               roofTex: isMythic ? tex.goldRoof : tex.shingleRoof,
@@ -1732,6 +1751,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 16.0 * z * hFactor,
             roofStyle: _RoofStyle.gableX,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: isClassical ? tex.stoneWall : tex.plasterTimber,
             fallbackWall: const Color(0xFFCBBBA0),
             roofTex: tex.shingleRoof,
@@ -1769,6 +1789,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 12.0 * z * hFactor,
             roofStyle: _RoofStyle.pyramid,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: tex.woodTimber,
             fallbackWall: const Color(0xFF6D4C34),
             roofTex: tex.shingleRoof,
@@ -1791,6 +1812,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 15.0 * z * hFactor,
             roofStyle: _RoofStyle.gableX,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: tex.stoneWall,
             fallbackWall: const Color(0xFF70695F),
             roofTex: tex.shingleRoof,
@@ -1838,6 +1860,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 0,
             roofStyle: _RoofStyle.flat,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: tex.stoneWall,
             fallbackWall: const Color(0xFF565049),
           );
@@ -1871,6 +1894,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 0,
             roofStyle: _RoofStyle.flat,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: towerLv >= 2 ? tex.marbleWall : tex.stoneWall,
             fallbackWall: const Color(0xFF7D7466),
           );
@@ -1889,6 +1913,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 0,
             roofStyle: _RoofStyle.flat,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: towerLv == 0
                 ? tex.woodTimber
                 : (towerLv >= 2 ? tex.marbleWall : tex.stoneWall),
@@ -1923,6 +1948,7 @@ class IsoWorldPainter extends CustomPainter {
             roofH: 18.0 * z * hFactor,
             roofStyle: towerLv >= 2 ? _RoofStyle.battlements : _RoofStyle.pyramid,
             z: z,
+        buildingTexMat: buildingTexMat,
             wallTex: towerLv == 0
                 ? tex.woodTimber
                 : (towerLv >= 2 ? tex.marbleWall : tex.stoneWall),
@@ -2653,11 +2679,10 @@ class IsoWorldPainter extends CustomPainter {
     ({int minX, int maxX, int minY, int maxY}) bounds,
     List<int> fog,
   ) {
-    final dimPaint = Paint()..color = const Color(0x6E0B101A);
+    final shroudPath = Path();
     for (int ty = bounds.minY; ty <= bounds.maxY; ty++) {
       for (int tx = bounds.minX; tx <= bounds.maxX; tx++) {
-        final f = fog[sim.map.index(tx, ty)];
-        if (f != 1) continue;
+        if (fog[sim.map.index(tx, ty)] != 1) continue;
         final pts = _worldCorners(
           tx.toDouble(),
           ty.toDouble(),
@@ -2665,15 +2690,10 @@ class IsoWorldPainter extends CustomPainter {
           ty + 1.0,
           size,
         );
-        final path = Path()
-          ..moveTo(pts[0].dx, pts[0].dy)
-          ..lineTo(pts[1].dx, pts[1].dy)
-          ..lineTo(pts[2].dx, pts[2].dy)
-          ..lineTo(pts[3].dx, pts[3].dy)
-          ..close();
-        canvas.drawPath(path, dimPaint);
+        _addExpandedQuad(shroudPath, pts, 0.5);
       }
     }
+    canvas.drawPath(shroudPath, Paint()..color = const Color(0x6E0B101A));
   }
 
   void _drawRallyLine(Canvas canvas, Size size, BuildingEntity b) {
@@ -2732,7 +2752,7 @@ class IsoWorldPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant IsoWorldPainter oldDelegate) => true;
+  bool shouldRepaint(covariant IsoWorldPainter oldDelegate) => false;
 }
 
 class _DrawableItem {
