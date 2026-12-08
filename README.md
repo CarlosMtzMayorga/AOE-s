@@ -158,3 +158,10 @@ flutter test
 cd ..\server
 npm test
 ```
+
+---
+
+## Créditos de Audio
+- **Música épica de menú y batalla:** *"Blackmoor Tides (Epic Pirate Battle Theme)"* por **Matthew Pablo** — [OpenGameArt.org](https://opengameart.org/content/blackmoor-tides-epic-pirate-battle-theme), licencia **CC-BY 3.0**.
+- **Efectos de sonido (`.wav`):** generados proceduralmente por `scripts/generate_sfx.js`.
+

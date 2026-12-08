@@ -161,7 +161,10 @@ class IsoWorldPainter extends CustomPainter {
     // 4. Visual effects
     _drawEffects(canvas, size);
 
-    // 5. Full 2.5D translucent Green/Red Ghost Building Placement Preview
+    // 4b. Waiting-for-resources Planned Building Blueprints!
+    _drawPlannedBlueprints(canvas, size);
+
+    // 5. Full 2.5D translucent Green/Amber/Red Ghost Building Placement Preview
     if (placementMode != null && placementTile != null) {
       _drawPlacementPreview(canvas, size, placementMode!, placementTile!);
     }
@@ -618,13 +621,25 @@ class IsoWorldPainter extends CustomPainter {
     final rc = ic.map((p) => Offset(p.dx, p.dy - wallH)).toList();
     final roofCenter = Offset(center.dx, center.dy - wallH);
 
-    // Choose building wall texture based on type + Age/Tower level!
+    // Choose building wall texture evolving across Ages I (Arcaica) -> II (Clásica) -> III (Mítica)!
     final ui.Image? wallTex = switch (b.type) {
       BuildingType.townCenter =>
         owner.age == AgeLevel.archaic ? tex.stoneWall : tex.marbleWall,
-      BuildingType.tower => towerLv >= 2 ? tex.marbleWall : tex.stoneWall,
-      BuildingType.wall || BuildingType.barracks => tex.stoneWall,
-      _ => tex.plasterTimber,
+      BuildingType.tower => (towerLv >= 2 || owner.age == AgeLevel.mythic)
+          ? tex.marbleWall
+          : tex.stoneWall,
+      BuildingType.wall =>
+        owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall,
+      BuildingType.barracks =>
+        owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall,
+      BuildingType.house ||
+      BuildingType.archeryRange ||
+      BuildingType.blacksmith =>
+        owner.age == AgeLevel.mythic
+            ? tex.marbleWall
+            : (owner.age == AgeLevel.classical
+                ? tex.stoneWall
+                : tex.plasterTimber),
     };
     final fallbackWallColor = switch (b.type) {
       BuildingType.townCenter => const Color(0xFFEDE6D8),
@@ -714,26 +729,43 @@ class IsoWorldPainter extends CustomPainter {
         ..lineTo(rc[3].dx, rc[3].dy)
         ..close();
       final capPaint = Paint();
-      if (tex.stoneWall != null) {
+      final wallCapTex =
+          owner.age == AgeLevel.mythic ? tex.marbleWall : tex.stoneWall;
+      if (wallCapTex != null) {
         capPaint.shader = GameTextures.shaderFor(
-          tex.stoneWall!,
+          wallCapTex,
           camera.terrainShaderMatrix(size, texelsPerTile: 36.0),
         );
       } else {
         capPaint.color = const Color(0xFFCFC4B2);
       }
       canvas.drawPath(topCap, capPaint);
+      // Age visual upgrade on Wall battlements: Timber -> Team Stone -> Gilded Imperial Gold!
       canvas.drawRect(
         Rect.fromCenter(
           center: Offset(roofCenter.dx, roofCenter.dy - 3 * z),
-          width: 10 * z,
+          width: (owner.age.index >= AgeLevel.classical.index ? 12 : 9) * z,
           height: 5 * z,
         ),
-        Paint()..color = teamColor,
+        Paint()
+          ..color = owner.age == AgeLevel.mythic
+              ? const Color(0xFFD4A017)
+              : (owner.age == AgeLevel.classical
+                  ? teamColor
+                  : const Color(0xFF795548)),
       );
+      if (owner.age == AgeLevel.mythic) {
+        canvas.drawCircle(
+          Offset(roofCenter.dx, roofCenter.dy - 6 * z),
+          2.6 * z,
+          Paint()..color = const Color(0xFFFFF59D),
+        );
+      }
       final connPaint = Paint()
-        ..color = const Color(0xFFA99D8A)
-        ..strokeWidth = 8 * z
+        ..color = owner.age == AgeLevel.mythic
+            ? const Color(0xFFE5DAC4)
+            : const Color(0xFFA99D8A)
+        ..strokeWidth = (owner.age.index >= AgeLevel.classical.index ? 9 : 7.5) * z
         ..strokeCap = StrokeCap.round;
       for (final dir in const [
         [1, 0],
@@ -760,19 +792,29 @@ class IsoWorldPainter extends CustomPainter {
     } else {
       final roofH = _buildingRoofHeight(b.type, towerLevel: towerLv) * z * hFactor;
       final apex = Offset(roofCenter.dx, roofCenter.dy - roofH);
+      // Age III transforms Town Center, Barracks & Mythic Tower roofs into gleaming Gilded Gold!
       final isGoldRoof =
-          (b.type == BuildingType.townCenter && owner.age == AgeLevel.mythic) ||
+          (owner.age == AgeLevel.mythic &&
+              (b.type == BuildingType.townCenter ||
+                  b.type == BuildingType.barracks ||
+                  b.type == BuildingType.house)) ||
               (b.type == BuildingType.tower && towerLv >= 2);
       final ui.Image? roofTex = isGoldRoof ? tex.goldRoof : tex.terracottaRoof;
       final roofTint = switch (b.type) {
-        BuildingType.townCenter => isGoldRoof
-            ? const Color(0x00000000)
-            : const Color(0x00000000),
+        BuildingType.townCenter => const Color(0x00000000),
         BuildingType.tower =>
           isGoldRoof ? const Color(0x00000000) : teamColor.withValues(alpha: 0.55),
-        BuildingType.barracks => const Color(0x444A1810),
-        BuildingType.archeryRange => const Color(0x55C8A040),
-        BuildingType.blacksmith => const Color(0x883A332E),
+        BuildingType.barracks => isGoldRoof
+            ? const Color(0x227D3C2C)
+            : (owner.age == AgeLevel.classical
+                ? const Color(0x22992218)
+                : const Color(0x444A1810)),
+        BuildingType.archeryRange => owner.age == AgeLevel.mythic
+            ? const Color(0x33D4A017)
+            : const Color(0x55C8A040),
+        BuildingType.blacksmith => owner.age == AgeLevel.mythic
+            ? const Color(0x448A6218)
+            : const Color(0x883A332E),
         _ => const Color(0x00000000),
       };
 
@@ -939,6 +981,28 @@ class IsoWorldPainter extends CustomPainter {
     final faceWidth = (bPt - a).distance;
     if (faceWidth < 6 * z) return; // Skip tiny edge-on foreshortened faces
 
+    // Global Age II & III architectural moldings visible on ALL buildings!
+    if (owner.age.index >= AgeLevel.classical.index &&
+        b.type != BuildingType.wall) {
+      canvas.drawLine(
+        along(0.0, 0.94),
+        along(1.0, 0.94),
+        Paint()
+          ..color = owner.age == AgeLevel.mythic
+              ? const Color(0xFFFFD54F)
+              : const Color(0xFFD7C8AA)
+          ..strokeWidth = (owner.age == AgeLevel.mythic ? 2.6 : 1.8) * z,
+      );
+      if (owner.age == AgeLevel.mythic) {
+        // Golden corner pilasters on every Mythic Age structure!
+        final pil = Paint()
+          ..color = const Color(0xFFD4A017)
+          ..strokeWidth = 2.2 * z;
+        canvas.drawLine(along(0.04, 0.0), along(0.04, 0.94), pil);
+        canvas.drawLine(along(0.96, 0.0), along(0.96, 0.94), pil);
+      }
+    }
+
     if (b.type == BuildingType.townCenter) {
       final isClassical = owner.age.index >= AgeLevel.classical.index;
       final isMythic = owner.age == AgeLevel.mythic;
@@ -1022,7 +1086,16 @@ class IsoWorldPainter extends CustomPainter {
       }
     } else if (b.type == BuildingType.barracks) {
       if (dir == _WallDir.south) {
-        // Fixed front gate + bronze war shield crest
+        if (owner.age.index >= AgeLevel.classical.index) {
+          // Classical/Mythic marble columns flanking Barracks gate!
+          final colPaint = Paint()
+            ..color = owner.age == AgeLevel.mythic
+                ? const Color(0xFFFFF8E1)
+                : const Color(0xFFECE6DA)
+            ..strokeWidth = 2.6 * z;
+          canvas.drawLine(along(0.24, 0.0), along(0.24, 0.9), colPaint);
+          canvas.drawLine(along(0.76, 0.0), along(0.76, 0.9), colPaint);
+        }
         canvas.drawRect(
           Rect.fromCenter(
             center: along(0.5, 0.24),
@@ -1032,10 +1105,17 @@ class IsoWorldPainter extends CustomPainter {
           Paint()..color = const Color(0xFF3B2418),
         );
         final shieldPos = along(0.5, 0.68);
-        canvas.drawCircle(shieldPos, 6.2 * z, Paint()..color = const Color(0xFFD4A017));
-        canvas.drawCircle(shieldPos, 4.0 * z, Paint()..color = teamColor);
+        canvas.drawCircle(
+          shieldPos,
+          (owner.age == AgeLevel.mythic ? 7.4 : 6.2) * z,
+          Paint()..color = const Color(0xFFFFD54F),
+        );
+        canvas.drawCircle(shieldPos, 4.2 * z, Paint()..color = teamColor);
+        if (owner.age == AgeLevel.mythic) {
+          _drawFlameBrazier(canvas, along(0.16, 0.14), z * 0.9, b.id);
+          _drawFlameBrazier(canvas, along(0.84, 0.14), z * 0.9, b.id + 7);
+        }
       } else {
-        // Fortified arrow slit on side/back walls
         canvas.drawRect(
           Rect.fromCenter(
             center: along(0.5, 0.56),
@@ -1871,6 +1951,96 @@ class IsoWorldPainter extends CustomPainter {
     }
   }
 
+  void _drawPlannedBlueprints(Canvas canvas, Size size) {
+    final localId = sim.config.localPlayerId;
+    final z = camera.zoom;
+    final pulse = 0.72 + 0.28 * math.sin(animClock * 4.5);
+
+    for (final plan in sim.plannedBuildings) {
+      if (plan.playerId != localId) continue;
+      final c = _worldCorners(
+        plan.tileX.toDouble(),
+        plan.tileY.toDouble(),
+        (plan.tileX + plan.tileSize).toDouble(),
+        (plan.tileY + plan.tileSize).toDouble(),
+        size,
+      );
+      final center = Offset(
+        (c[0].dx + c[1].dx + c[2].dx + c[3].dx) * 0.25,
+        (c[0].dy + c[1].dy + c[2].dy + c[3].dy) * 0.25,
+      );
+
+      final base = Path()
+        ..moveTo(c[0].dx, c[0].dy)
+        ..lineTo(c[1].dx, c[1].dy)
+        ..lineTo(c[2].dx, c[2].dy)
+        ..lineTo(c[3].dx, c[3].dy)
+        ..close();
+
+      canvas.drawPath(
+        base,
+        Paint()..color = Color.fromARGB((95 * pulse).round(), 255, 193, 7),
+      );
+      canvas.drawPath(
+        base,
+        Paint()
+          ..color = const Color(0xEEFFD54F)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
+
+      final wallH = _buildingWallHeight(plan.type) * z * 0.7;
+      final wallDefs = [
+        (a: c[0], b: c[1], nx: 0.0, ny: -1.0),
+        (a: c[1], b: c[2], nx: 1.0, ny: 0.0),
+        (a: c[2], b: c[3], nx: 0.0, ny: 1.0),
+        (a: c[3], b: c[0], nx: -1.0, ny: 0.0),
+      ];
+      for (final w in wallDefs) {
+        if (_faceFacing(w.nx, w.ny) <= 0.001) continue;
+        final p = Path()
+          ..moveTo(w.a.dx, w.a.dy)
+          ..lineTo(w.b.dx, w.b.dy)
+          ..lineTo(w.b.dx, w.b.dy - wallH)
+          ..lineTo(w.a.dx, w.a.dy - wallH)
+          ..close();
+        canvas.drawPath(
+          p,
+          Paint()..color = Color.fromARGB((80 * pulse).round(), 255, 213, 79),
+        );
+        canvas.drawPath(
+          p,
+          Paint()
+            ..color = const Color(0xAAFFE082)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2,
+        );
+      }
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: '⏳ ${plan.spec.nameEs} (${plan.spec.cost.shortLabel()})',
+          style: const TextStyle(
+            color: Color(0xFFFFECB3),
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            shadows: [Shadow(color: Colors.black, blurRadius: 4)],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final lPos = Offset(center.dx - tp.width * 0.5, center.dy - wallH - 16 * z);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(lPos.dx - 6, lPos.dy - 2, tp.width + 12, tp.height + 4),
+          const Radius.circular(6),
+        ),
+        Paint()..color = const Color(0xCC1C150C),
+      );
+      tp.paint(canvas, lPos);
+    }
+  }
+
   void _drawPlacementPreview(
     Canvas canvas,
     Size size,
@@ -1880,14 +2050,14 @@ class IsoWorldPainter extends CustomPainter {
     final spec = kBuildingSpecs[type]!;
     final canAfford = sim.localPlayer.resources.canAfford(spec.cost);
     final terrainOk = sim.map.canPlaceBuilding(tile.$1, tile.$2, spec.tileSize);
-    final allValid = terrainOk && canAfford;
+    final isPlanMode = terrainOk && !canAfford;
     final z = camera.zoom;
 
     for (int dy = 0; dy < spec.tileSize; dy++) {
       for (int dx = 0; dx < spec.tileSize; dx++) {
         final tx = tile.$1 + dx;
         final ty = tile.$2 + dy;
-        final cellValid = sim.map.canPlaceBuilding(tx, ty, 1) && canAfford;
+        final cellTerrainOk = sim.map.canPlaceBuilding(tx, ty, 1);
         final pts = _worldCorners(
           tx.toDouble(),
           ty.toDouble(),
@@ -1904,16 +2074,20 @@ class IsoWorldPainter extends CustomPainter {
         canvas.drawPath(
           cellPath,
           Paint()
-            ..color = cellValid
-                ? const Color(0x702ECC71)
-                : const Color(0x88E74C3C),
+            ..color = !cellTerrainOk
+                ? const Color(0x88E74C3C)
+                : (canAfford
+                    ? const Color(0x702ECC71)
+                    : const Color(0x78FFA000)),
         );
         canvas.drawPath(
           cellPath,
           Paint()
-            ..color = cellValid
-                ? const Color(0xCC69F0AE)
-                : const Color(0xEEFF5252)
+            ..color = !cellTerrainOk
+                ? const Color(0xEEFF5252)
+                : (canAfford
+                    ? const Color(0xCC69F0AE)
+                    : const Color(0xEEFFD54F))
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.4,
         );
@@ -1947,17 +2121,24 @@ class IsoWorldPainter extends CustomPainter {
     ];
     final rc = ic.map((p) => Offset(p.dx, p.dy - wallH)).toList();
 
-    final ghostPrimary = allValid
-        ? Color.fromARGB((150 * pulse).round(), 76, 220, 128)
-        : Color.fromARGB((160 * pulse).round(), 239, 83, 80);
-    final ghostDark = allValid
-        ? Color.fromARGB((150 * pulse).round(), 38, 166, 91)
-        : Color.fromARGB((160 * pulse).round(), 183, 28, 28);
-    final ghostRoof = allValid
-        ? Color.fromARGB((175 * pulse).round(), 115, 245, 165)
-        : Color.fromARGB((175 * pulse).round(), 255, 118, 117);
-    final outlineColor =
-        allValid ? const Color(0xFF69F0AE) : const Color(0xFFFF5252);
+    final ghostPrimary = !terrainOk
+        ? Color.fromARGB((160 * pulse).round(), 239, 83, 80)
+        : (canAfford
+            ? Color.fromARGB((150 * pulse).round(), 76, 220, 128)
+            : Color.fromARGB((150 * pulse).round(), 255, 193, 7));
+    final ghostDark = !terrainOk
+        ? Color.fromARGB((160 * pulse).round(), 183, 28, 28)
+        : (canAfford
+            ? Color.fromARGB((150 * pulse).round(), 38, 166, 91)
+            : Color.fromARGB((150 * pulse).round(), 210, 140, 0));
+    final ghostRoof = !terrainOk
+        ? Color.fromARGB((175 * pulse).round(), 255, 118, 117)
+        : (canAfford
+            ? Color.fromARGB((175 * pulse).round(), 115, 245, 165)
+            : Color.fromARGB((175 * pulse).round(), 255, 224, 130));
+    final outlineColor = !terrainOk
+        ? const Color(0xFFFF5252)
+        : (canAfford ? const Color(0xFF69F0AE) : const Color(0xFFFFD54F));
 
     final wallDefs = [
       (dir: _WallDir.north, a: ic[0], b: ic[1], nx: 0.0, ny: -1.0),
@@ -2013,14 +2194,20 @@ class IsoWorldPainter extends CustomPainter {
         ..strokeWidth = 2.6,
     );
 
-    final statusText = allValid
-        ? '${spec.nameEs} ✓'
-        : (!canAfford ? 'Recursos insuficientes' : 'Terreno bloqueado');
+    final statusText = !terrainOk
+        ? 'Terreno bloqueado'
+        : (isPlanMode
+            ? '${spec.nameEs} • Planear (espera recursos)'
+            : '${spec.nameEs} ✓');
     final tp = TextPainter(
       text: TextSpan(
         text: statusText,
         style: TextStyle(
-          color: allValid ? const Color(0xFFB9F6CA) : const Color(0xFFFFCDD2),
+          color: !terrainOk
+              ? const Color(0xFFFFCDD2)
+              : (isPlanMode
+                  ? const Color(0xFFFFECB3)
+                  : const Color(0xFFB9F6CA)),
           fontSize: 11.5,
           fontWeight: FontWeight.w900,
           shadows: const [Shadow(color: Colors.black, blurRadius: 5)],

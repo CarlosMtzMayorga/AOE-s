@@ -276,5 +276,96 @@ void main() {
         expect(backWorld.dy, closeTo(21.8, 0.001));
       }
     });
+
+    test('trained units spawn at building door and march toward distant rally point',
+        () {
+      final sim = RtsSimulation.create(_makeTestConfig(aiOpponent: false));
+      final tc = sim.buildings
+          .firstWhere((b) => b.playerId == 1 && b.type == BuildingType.townCenter);
+
+      // Set rally point to a distant walkable tile far from TC
+      final walkableFar = sim.map.findNearestWalkable(
+        (tc.centerX + 10).floor(),
+        (tc.centerY + 10).floor(),
+        maxRadius: 5,
+      )!;
+      final farX = walkableFar.$1 + 0.5;
+      final farY = walkableFar.$2 + 0.5;
+      sim.stepTick([
+        GameCommand(
+          type: CommandType.setRally,
+          playerId: 1,
+          targetId: tc.id,
+          targetX: farX,
+          targetY: farY,
+        ),
+        GameCommand(
+          type: CommandType.train,
+          playerId: 1,
+          targetId: tc.id,
+          unitType: UnitType.villager,
+        ),
+      ]);
+
+      final initialIds = sim.units.map((u) => u.id).toSet();
+      for (int i = 0; i < 134; i++) {
+        sim.stepTick(const []);
+      }
+
+      final spawned =
+          sim.units.firstWhere((u) => !initialIds.contains(u.id));
+      // Must spawn right outside TC door (NOT teleported!) and be marching toward rally point
+      expect((spawned.x - farX).abs() + (spawned.y - farY).abs(), greaterThan(4.0));
+      expect(spawned.hasMoveOrder || spawned.targetResourceId >= 0, isTrue);
+    });
+
+    test('idle villager auto-repairs damaged building and planned blueprint builds once resources arrive',
+        () {
+      final sim = RtsSimulation.create(_makeTestConfig(aiOpponent: false));
+      final tc = sim.buildings
+          .firstWhere((b) => b.playerId == 1 && b.type == BuildingType.townCenter);
+      final vill = sim.units
+          .firstWhere((u) => u.playerId == 1 && u.type == UnitType.villager);
+
+      // 1. Damage TC -> idle villager must autonomously walk over and repair it!
+      tc.hp = tc.maxHp - 120;
+      for (int i = 0; i < 160; i++) {
+        sim.stepTick(const []);
+      }
+      expect(tc.hp, greaterThan(tc.maxHp - 60));
+
+      // 2. Drain wood to 0 and place a House -> becomes PlannedBuilding waiting blueprint!
+      sim.players[1]!.resources.wood = 0;
+      int? bx, by;
+      for (int dy = -6; dy <= 6 && bx == null; dy++) {
+        for (int dx = -6; dx <= 6 && bx == null; dx++) {
+          if (sim.map.canPlaceBuilding(tc.tileX + dx, tc.tileY + dy, 2)) {
+            bx = tc.tileX + dx;
+            by = tc.tileY + dy;
+          }
+        }
+      }
+      expect(bx, isNotNull);
+
+      sim.stepTick([
+        GameCommand(
+          type: CommandType.build,
+          playerId: 1,
+          entityIds: [vill.id],
+          buildingType: BuildingType.house,
+          targetX: bx!.toDouble(),
+          targetY: by!.toDouble(),
+        ),
+      ]);
+      expect(sim.plannedBuildings.length, equals(1));
+
+      // Now deliver wood -> blueprint automatically promotes & gets built!
+      sim.players[1]!.resources.wood = 100;
+      for (int i = 0; i < 320; i++) {
+        sim.stepTick(const []);
+      }
+      expect(sim.plannedBuildings, isEmpty);
+      expect(sim.populationCap(1), equals(15));
+    });
   });
 }

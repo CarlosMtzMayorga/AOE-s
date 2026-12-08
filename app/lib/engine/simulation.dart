@@ -22,6 +22,7 @@ class RtsSimulation {
   final Map<int, PlayerRuntimeState> players = {};
   final List<UnitEntity> units = [];
   final List<BuildingEntity> buildings = [];
+  final List<PlannedBuilding> plannedBuildings = [];
   final List<ResourceNode> resources = [];
   final List<ProjectileEntity> projectiles = [];
   final List<VisualEffect> effects = [];
@@ -247,6 +248,9 @@ class RtsSimulation {
       }
     }
 
+    // 2b. Promote any PlannedBuilding blueprints whose resources have now arrived!
+    _processPlannedBlueprints();
+
     // 3. Update buildings (training, upgrades, defensive towers)
     _updateBuildings(tickDuration);
 
@@ -376,8 +380,56 @@ class RtsSimulation {
         final tx = cmd.targetX.floor();
         final ty = cmd.targetY.floor();
         if (!map.canPlaceBuilding(tx, ty, spec.tileSize)) return;
-        if (!player.resources.spend(spec.cost)) return;
+        if (_overlapsPlannedBlueprint(tx, ty, spec.tileSize)) return;
 
+        final builders = _findOwnedUnits(cmd.playerId, cmd.entityIds)
+            .where((u) => u.type == UnitType.villager)
+            .toList();
+
+        // If player doesn't have enough resources yet -> place a Waiting Blueprint!
+        // Villagers walk to wait nearby and automatically build it the instant resources arrive.
+        if (!player.resources.canAfford(spec.cost)) {
+          final plan = PlannedBuilding(
+            id: _nextEntityId++,
+            playerId: cmd.playerId,
+            type: bType,
+            tileX: tx,
+            tileY: ty,
+            tileSize: spec.tileSize,
+            assignedVillagerIds: builders.map((v) => v.id).toList(),
+          );
+          plannedBuildings.add(plan);
+          for (final v in builders) {
+            final currentSite =
+                v.buildTargetId >= 0 ? findBuildingById(v.buildTargetId) : null;
+            if (currentSite != null &&
+                currentSite.isAlive &&
+                !currentSite.isComplete) {
+              continue;
+            }
+            v.clearOrders();
+            v.moveTargetX = (plan.centerX).clamp(1.0, GameMap.width - 1.0);
+            v.moveTargetY =
+                (plan.tileY + plan.tileSize + 0.6).clamp(1.0, GameMap.height - 1.0);
+            v.hasMoveOrder = true;
+            v.path = map.findPath(v.x, v.y, v.moveTargetX, v.moveTargetY);
+            v.pathIndex = 0;
+          }
+          if (cmd.playerId == config.localPlayerId) {
+            effects.add(VisualEffect(
+              kind: VfxKind.floatingText,
+              x: plan.centerX,
+              y: plan.centerY - 0.6,
+              colorArgb: 0xFFFFD54F,
+              maxAge: 1.5,
+              text: 'Planeado (esperando recursos)',
+            ));
+            _queueLocalSound(cmd.playerId, SoundCue.uiClick);
+          }
+          return;
+        }
+
+        player.resources.spend(spec.cost);
         final b = _spawnBuilding(
           playerId: cmd.playerId,
           type: bType,
@@ -385,12 +437,7 @@ class RtsSimulation {
           tileY: ty,
           complete: false,
         );
-        final builders = _findOwnedUnits(cmd.playerId, cmd.entityIds)
-            .where((u) => u.type == UnitType.villager)
-            .toList();
         for (final v in builders) {
-          // If the villager is already constructing an unfinished building, let them
-          // finish it first — they will automatically chain to this pending site next!
           final currentSite =
               v.buildTargetId >= 0 ? findBuildingById(v.buildTargetId) : null;
           if (currentSite != null &&
@@ -513,6 +560,8 @@ class RtsSimulation {
 
       case CommandType.deleteEntity:
         for (final id in cmd.entityIds) {
+          plannedBuildings
+              .removeWhere((p) => p.id == id && p.playerId == cmd.playerId);
           final u = findUnitById(id);
           if (u != null && u.playerId == cmd.playerId) {
             u.hp = 0;
@@ -535,30 +584,50 @@ class RtsSimulation {
       final player = players[b.playerId];
       if (player == null) continue;
 
-      // 1. Unit training queue
+      // 1. Unit training queue: ALWAYS spawn right outside building's front door and RUN to rally point!
       if (b.trainQueue.isNotEmpty) {
         final item = b.trainQueue.first;
         item.remainingTime -= dt;
         if (item.remainingTime <= 0) {
           b.trainQueue.removeAt(0);
-          final spawnTile = map.findNearestWalkable(
-            b.rallyX.floor(),
-            b.rallyY.floor(),
+          final doorTile = map.findNearestWalkable(
+            b.centerX.floor(),
+            (b.tileY + b.tileSize).clamp(0, GameMap.height - 1),
             maxRadius: 4,
           );
-          final sx = spawnTile != null ? spawnTile.$1 + 0.5 : b.centerX;
-          final sy = spawnTile != null ? spawnTile.$2 + 0.5 : b.centerY + 2.0;
+          final sx = doorTile != null ? doorTile.$1 + 0.5 : b.centerX;
+          final sy = doorTile != null
+              ? doorTile.$2 + 0.5
+              : (b.tileY + b.tileSize + 0.5).clamp(1.0, GameMap.height - 1.0);
           final spawned = _spawnUnit(
             playerId: b.playerId,
             type: item.unitType,
             x: sx,
             y: sy,
           );
-          if ((b.rallyX - sx).abs() > 1.2 || (b.rallyY - sy).abs() > 1.2) {
+
+          // If a Villager's Town Center rally point is on a Resource node -> auto-gather it!
+          bool ralliedToResource = false;
+          if (spawned.type == UnitType.villager) {
+            for (final r in resources) {
+              if (r.isDepleted) continue;
+              if (_distanceSq(r.x, r.y, b.rallyX, b.rallyY) <= 1.35 * 1.35) {
+                spawned.targetResourceId = r.id;
+                spawned.path = map.findPath(sx, sy, r.x, r.y);
+                spawned.pathIndex = 0;
+                ralliedToResource = true;
+                break;
+              }
+            }
+          }
+
+          if (!ralliedToResource &&
+              (_distanceSq(sx, sy, b.rallyX, b.rallyY) > 0.65 * 0.65)) {
             spawned.moveTargetX = b.rallyX;
             spawned.moveTargetY = b.rallyY;
             spawned.hasMoveOrder = true;
             spawned.path = map.findPath(sx, sy, b.rallyX, b.rallyY);
+            spawned.pathIndex = 0;
           }
           player.score += 15;
           if (item.unitType == UnitType.mythic) {
@@ -724,7 +793,9 @@ class RtsSimulation {
         continue;
       }
 
-      // Priority 6: Idle military auto-aggro nearby enemies
+      // Priority 6: Idle unit autonomous AI!
+      // - Idle Military auto-aggro nearby enemies
+      // - Idle Villagers automatically construct unfinished buildings OR repair damaged buildings!
       u.animState = UnitAnimState.idle;
       if (u.type != UnitType.villager && tick % 5 == (u.id % 5)) {
         final enemy = findClosestEnemyUnit(
@@ -736,6 +807,8 @@ class RtsSimulation {
         if (enemy != null) {
           u.targetUnitId = enemy.id;
         }
+      } else if (u.type == UnitType.villager && tick % 12 == (u.id % 12)) {
+        _assignNextPendingConstructionOrRepair(u);
       }
     }
 
@@ -864,27 +937,141 @@ class RtsSimulation {
   }
 
   void _assignNextPendingConstruction(UnitEntity u) {
-    BuildingEntity? nextSite;
-    double bestDistSq = 18.0 * 18.0;
+    _assignNextPendingConstructionOrRepair(u);
+  }
+
+  /// Builder/Maintenance Villager AI:
+  /// 1. First prioritizes any unfinished allied building within 20 tiles
+  /// 2. Otherwise automatically walks to repair any damaged allied building within 16 tiles!
+  void _assignNextPendingConstructionOrRepair(UnitEntity u) {
+    BuildingEntity? nextUnfinished;
+    double bestUnfinishedSq = 20.0 * 20.0;
+
+    BuildingEntity? nextDamaged;
+    double bestDamagedSq = 16.0 * 16.0;
+
     for (final other in buildings) {
-      if (other.playerId != u.playerId || !other.isAlive || other.isComplete) {
-        continue;
-      }
+      if (other.playerId != u.playerId || !other.isAlive) continue;
       final dSq = _distanceSq(u.x, u.y, other.centerX, other.centerY);
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        nextSite = other;
+      if (!other.isComplete) {
+        if (dSq < bestUnfinishedSq) {
+          bestUnfinishedSq = dSq;
+          nextUnfinished = other;
+        }
+      } else if (other.hp < other.maxHp - 1.0) {
+        if (dSq < bestDamagedSq) {
+          bestDamagedSq = dSq;
+          nextDamaged = other;
+        }
       }
     }
-    if (nextSite != null) {
-      u.buildTargetId = nextSite.id;
-      u.path = map.findPath(u.x, u.y, nextSite.centerX, nextSite.centerY);
+
+    final target = nextUnfinished ?? nextDamaged;
+    if (target != null) {
+      u.buildTargetId = target.id;
+      u.path = map.findPath(u.x, u.y, target.centerX, target.centerY);
       u.pathIndex = 0;
     } else {
       u.buildTargetId = -1;
       u.path = [];
       u.pathIndex = 0;
       u.animState = UnitAnimState.idle;
+    }
+  }
+
+  bool _overlapsPlannedBlueprint(int tileX, int tileY, int size) {
+    for (final p in plannedBuildings) {
+      final overlapX = tileX < p.tileX + p.tileSize && tileX + size > p.tileX;
+      final overlapY = tileY < p.tileY + p.tileSize && tileY + size > p.tileY;
+      if (overlapX && overlapY) return true;
+    }
+    return false;
+  }
+
+  /// Automatically converts waiting PlannedBuilding blueprints into live construction sites
+  /// the exact tick the player has enough resources, sending waiting/idle villagers to build them!
+  void _processPlannedBlueprints() {
+    for (int i = 0; i < plannedBuildings.length; i++) {
+      final plan = plannedBuildings[i];
+      final player = players[plan.playerId];
+      if (player == null || player.defeated) {
+        plannedBuildings.removeAt(i--);
+        continue;
+      }
+      if (!map.canPlaceBuilding(plan.tileX, plan.tileY, plan.tileSize)) {
+        plannedBuildings.removeAt(i--);
+        continue;
+      }
+      if (!player.resources.canAfford(plan.spec.cost)) continue;
+
+      // Resources arrived! Spend & start real construction!
+      player.resources.spend(plan.spec.cost);
+      plannedBuildings.removeAt(i--);
+
+      final b = _spawnBuilding(
+        playerId: plan.playerId,
+        type: plan.type,
+        tileX: plan.tileX,
+        tileY: plan.tileY,
+        complete: false,
+      );
+
+      // Send assigned villagers (or nearest idle villager) to build immediately!
+      final assigned = _findOwnedUnits(plan.playerId, plan.assignedVillagerIds)
+          .where((u) => u.type == UnitType.villager)
+          .toList();
+      bool sentAny = false;
+      for (final v in assigned) {
+        if (v.buildTargetId >= 0) continue;
+        v.clearOrders();
+        v.buildTargetId = b.id;
+        v.path = map.findPath(v.x, v.y, b.centerX, b.centerY);
+        v.pathIndex = 0;
+        sentAny = true;
+      }
+      if (!sentAny) {
+        UnitEntity? nearestFree;
+        double bestD = double.infinity;
+        for (final v in units) {
+          if (v.playerId != plan.playerId ||
+              !v.isAlive ||
+              v.type != UnitType.villager ||
+              v.buildTargetId >= 0) {
+            continue;
+          }
+          final d = _distanceSq(v.x, v.y, b.centerX, b.centerY);
+          if (d < bestD) {
+            bestD = d;
+            nearestFree = v;
+          }
+        }
+        if (nearestFree != null) {
+          nearestFree.clearOrders();
+          nearestFree.buildTargetId = b.id;
+          nearestFree.path =
+              map.findPath(nearestFree.x, nearestFree.y, b.centerX, b.centerY);
+          nearestFree.pathIndex = 0;
+        }
+      }
+
+      if (plan.playerId == config.localPlayerId) {
+        effects.add(VisualEffect(
+          kind: VfxKind.buildRipple,
+          x: b.centerX,
+          y: b.centerY,
+          colorArgb: 0xFF40C4FF,
+          maxAge: 0.75,
+        ));
+        effects.add(VisualEffect(
+          kind: VfxKind.floatingText,
+          x: b.centerX,
+          y: b.centerY - 0.6,
+          colorArgb: 0xFF81C784,
+          maxAge: 1.4,
+          text: '¡Iniciando ${b.spec.nameEs}!',
+        ));
+        _queueLocalSound(plan.playerId, SoundCue.cmdOrder);
+      }
     }
   }
 

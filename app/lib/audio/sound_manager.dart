@@ -36,8 +36,8 @@ class SoundManager {
   };
 
   static const Map<MusicTrack, String> _musicMap = {
-    MusicTrack.menu: 'audio/music_menu.wav',
-    MusicTrack.battle: 'audio/music_battle.wav',
+    MusicTrack.menu: 'audio/music_menu.mp3',
+    MusicTrack.battle: 'audio/music_battle.mp3',
   };
 
   void init() {

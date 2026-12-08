@@ -121,6 +121,31 @@ class BuildingEntity {
   BuildingSpec get spec => kBuildingSpecs[type]!;
 }
 
+/// A queued construction blueprint waiting until the player accumulates enough resources.
+class PlannedBuilding {
+  final int id;
+  final int playerId;
+  final BuildingType type;
+  final int tileX;
+  final int tileY;
+  final int tileSize;
+  final List<int> assignedVillagerIds;
+
+  PlannedBuilding({
+    required this.id,
+    required this.playerId,
+    required this.type,
+    required this.tileX,
+    required this.tileY,
+    required this.tileSize,
+    required this.assignedVillagerIds,
+  });
+
+  double get centerX => tileX + tileSize * 0.5;
+  double get centerY => tileY + tileSize * 0.5;
+  BuildingSpec get spec => kBuildingSpecs[type]!;
+}
+
 class UnitEntity {
   final int id;
   final int playerId;

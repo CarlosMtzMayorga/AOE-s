@@ -243,10 +243,6 @@ class _GameScreenState extends State<GameScreen>
       _showToast('Terreno bloqueado para ${spec.nameEs}');
       return;
     }
-    if (!_sim.localPlayer.resources.canAfford(spec.cost)) {
-      _showToast('Recursos insuficientes (${spec.cost.shortLabel()})');
-      return;
-    }
 
     var builders = _selectedUnitIds
         .where((id) => _sim.findUnitById(id)?.type == UnitType.villager)
@@ -260,6 +256,7 @@ class _GameScreenState extends State<GameScreen>
       return;
     }
 
+    final canAfford = _sim.localPlayer.resources.canAfford(spec.cost);
     _issueCommand(GameCommand(
       type: CommandType.build,
       playerId: localId,
@@ -268,6 +265,11 @@ class _GameScreenState extends State<GameScreen>
       targetX: tile.$1.toDouble(),
       targetY: tile.$2.toDouble(),
     ));
+    if (!canAfford) {
+      _showToast(
+        '${spec.nameEs} planeado: los aldeanos construirán al juntar ${spec.cost.shortLabel()}',
+      );
+    }
 
     if (mode != BuildingType.wall) {
       setState(() {
@@ -886,13 +888,19 @@ class _GameScreenState extends State<GameScreen>
                     child: Builder(builder: (_) {
                       final spec = kBuildingSpecs[_placementMode!]!;
                       final tile = _placementTile;
-                      final canPlaceHere = tile != null &&
+                      final terrainValid = tile != null &&
                           _sim.map.canPlaceBuilding(
                             tile.$1,
                             tile.$2,
                             spec.tileSize,
-                          ) &&
+                          );
+                      final canAfford =
                           _sim.localPlayer.resources.canAfford(spec.cost);
+                      final bannerColor = !terrainValid
+                          ? const Color(0xFFFF5252)
+                          : (canAfford
+                              ? const Color(0xFF69F0AE)
+                              : const Color(0xFFFFD54F));
                       return Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
@@ -902,9 +910,7 @@ class _GameScreenState extends State<GameScreen>
                           color: const Color(0xDD1E1810),
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
-                            color: canPlaceHere
-                                ? const Color(0xFF69F0AE)
-                                : const Color(0xFFFF5252),
+                            color: bannerColor,
                             width: 1.6,
                           ),
                         ),
@@ -913,21 +919,21 @@ class _GameScreenState extends State<GameScreen>
                           children: [
                             Icon(
                               Icons.construction,
-                              color: canPlaceHere
-                                  ? const Color(0xFF69F0AE)
-                                  : const Color(0xFFFF8A80),
+                              color: bannerColor,
                               size: 18,
                             ),
                             const SizedBox(width: 8),
                             Text(
-                              '${spec.nameEs}: mueve el fantasma y toca para construir',
+                              canAfford
+                                  ? '${spec.nameEs}: mueve el fantasma y toca para construir'
+                                  : '${spec.nameEs}: toca para planear (espera recursos)',
                               style: const TextStyle(
                                 color: Color(0xFFFFF8E1),
                                 fontWeight: FontWeight.w700,
                                 fontSize: 12.5,
                               ),
                             ),
-                            if (canPlaceHere) ...[
+                            if (terrainValid) ...[
                               const SizedBox(width: 10),
                               InkWell(
                                 onTap: () => _tryPlaceBuildingAt(tile),
@@ -937,12 +943,14 @@ class _GameScreenState extends State<GameScreen>
                                     vertical: 3,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFF2E7D32),
+                                    color: canAfford
+                                        ? const Color(0xFF2E7D32)
+                                        : const Color(0xFFD69E2E),
                                     borderRadius: BorderRadius.circular(12),
                                   ),
-                                  child: const Text(
-                                    'Colocar',
-                                    style: TextStyle(
+                                  child: Text(
+                                    canAfford ? 'Colocar' : 'Planear',
+                                    style: const TextStyle(
                                       color: Colors.white,
                                       fontWeight: FontWeight.bold,
                                       fontSize: 12,
@@ -1437,8 +1445,9 @@ class _GameScreenState extends State<GameScreen>
           return _CommandButton(
             icon: _buildingIcon(bt),
             title: spec.nameEs.replaceAll('Centro Urbano', 'Centro'),
-            subtitle: spec.cost.shortLabel(),
-            enabled: canAfford,
+            subtitle:
+                canAfford ? spec.cost.shortLabel() : '⏳ ${spec.cost.shortLabel()}',
+            enabled: true,
             highlighted: isActive,
             onTap: () {
               SoundManager.instance.play(SoundCue.uiClick);

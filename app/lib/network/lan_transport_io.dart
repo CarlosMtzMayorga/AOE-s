@@ -538,10 +538,11 @@ class LanHostTransport implements GameSessionTransport {
     _beaconTimer?.cancel();
     _turnTimer?.cancel();
     _beaconSocket?.close();
-    for (final ws in _clients.values) {
+    final sockets = _clients.values.toList();
+    _clients.clear();
+    for (final ws in sockets) {
       await ws.close();
     }
-    _clients.clear();
     await _httpServer?.close(force: true);
     await _lobbyCtrl.close();
     await _matchCtrl.close();
