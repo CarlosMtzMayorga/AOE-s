@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class GameTextures {
   static final GameTextures instance = GameTextures._();
@@ -29,6 +30,13 @@ class GameTextures {
   ui.Image? plasterTimber;
   ui.Image? terracottaRoof;
   ui.Image? goldRoof;
+
+  // Pre-rendered 3D isometric unit sprites (8-dir animated Blender sheets + 3D Cavalry)
+  ui.Image? villagerSheet;
+  ui.Image? infantrySheet;
+  ui.Image? archerSheet;
+  ui.Image? mythicSheet;
+  ui.Image? cavalrySprite;
 
   Future<void> ensureLoaded() {
     if (_loaded) return Future.value();
@@ -62,9 +70,28 @@ class GameTextures {
       plasterTimber = await _bakePlasterTimber(seed: 1010);
       terracottaRoof = await _bakeRoofTiles(gold: false, seed: 1111);
       goldRoof = await _bakeRoofTiles(gold: true, seed: 1212);
+
+      // Load 3D-rendered isometric unit sprite sheets
+      villagerSheet = await _loadAssetImage('assets/images/units/villager_sheet.png');
+      infantrySheet = await _loadAssetImage('assets/images/units/infantry_sheet.png');
+      archerSheet = await _loadAssetImage('assets/images/units/archer_sheet.png');
+      mythicSheet = await _loadAssetImage('assets/images/units/mythic_sheet.png');
+      cavalrySprite = await _loadAssetImage('assets/images/units/cavalry.png');
+
       _loaded = true;
     } catch (_) {
       // Safe fallback in headless tests if GPU image baking is unavailable
+    }
+  }
+
+  static Future<ui.Image?> _loadAssetImage(String assetPath) async {
+    try {
+      final data = await rootBundle.load(assetPath);
+      final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } catch (_) {
+      return null;
     }
   }
 

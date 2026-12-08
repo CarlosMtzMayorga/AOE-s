@@ -4,11 +4,13 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../engine/entities.dart';
 import '../engine/models.dart';
+import 'game_textures.dart';
 
 class UnitPainter {
   static void drawUnit({
@@ -16,12 +18,14 @@ class UnitPainter {
     required UnitEntity u,
     required Offset pos,
     required double zoom,
-    required double dir,
+    required double screenFacingDx,
+    required double screenFacingDy,
     required double animClock,
     required bool selected,
     required bool isIdleLocalVillager,
     required PlayerRuntimeState owner,
   }) {
+    final dir = screenFacingDx >= 0 ? 1.0 : -1.0;
     final palette =
         kPlayerColors[owner.config.colorIndex % kPlayerColors.length];
     final teamColor = u.hitFlashTimer > 0
@@ -41,15 +45,28 @@ class UnitPainter {
       fallOffset = (1.0 - alpha) * 9 * zoom;
     }
 
-    // Soft layered ground ambient occlusion shadow
+    // Soft ground shadow + subtle team-colored pedestal ring for crisp RTS readability
     canvas.drawOval(
       Rect.fromCenter(
         center: Offset(pos.dx + 1.5 * zoom, pos.dy + 2.5 * zoom),
-        width: (isCav ? 28 : 20) * scale,
-        height: 10 * scale,
+        width: (isCav ? 30 : 22) * scale,
+        height: 11 * scale,
       ),
-      Paint()..color = Color.fromARGB((105 * alpha).round(), 12, 14, 9),
+      Paint()..color = Color.fromARGB((95 * alpha).round(), 12, 14, 9),
     );
+    if (u.isAlive) {
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset(pos.dx, pos.dy + 1.5 * zoom),
+          width: (isCav ? 28 : 19) * scale,
+          height: 9.5 * scale,
+        ),
+        Paint()
+          ..color = Color(palette.primaryArgb).withValues(alpha: 0.72)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.0,
+      );
+    }
 
     // Mythic golden AoM ground aura ring
     if (isMythic && u.isAlive) {
@@ -57,11 +74,11 @@ class UnitPainter {
       canvas.drawOval(
         Rect.fromCenter(
           center: Offset(pos.dx, pos.dy + 1.5 * zoom),
-          width: 30 * scale * pulse,
-          height: 15 * scale * pulse,
+          width: 34 * scale * pulse,
+          height: 17 * scale * pulse,
         ),
         Paint()
-          ..color = const Color(0x88FFD54F)
+          ..color = const Color(0x99FFD54F)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2.4 * zoom,
       );
@@ -73,13 +90,13 @@ class UnitPainter {
       canvas.drawOval(
         Rect.fromCenter(
           center: Offset(pos.dx, pos.dy + 1.5 * zoom),
-          width: 24 * scale * pulse,
-          height: 12 * scale * pulse,
+          width: 26 * scale * pulse,
+          height: 13 * scale * pulse,
         ),
         Paint()
-          ..color = const Color(0xCCFFB300)
+          ..color = const Color(0xDDFFB300)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0,
+          ..strokeWidth = 2.2,
       );
     }
 
@@ -88,112 +105,133 @@ class UnitPainter {
       canvas.drawOval(
         Rect.fromCenter(
           center: Offset(pos.dx, pos.dy + 1.5 * zoom),
-          width: (isCav ? 32 : 24) * scale,
-          height: 13 * scale,
+          width: (isCav ? 34 : 25) * scale,
+          height: 13.5 * scale,
         ),
         Paint()..color = const Color(0x2869F0AE),
       );
       canvas.drawOval(
         Rect.fromCenter(
           center: Offset(pos.dx, pos.dy + 1.5 * zoom),
-          width: (isCav ? 32 : 24) * scale,
-          height: 13 * scale,
+          width: (isCav ? 34 : 25) * scale,
+          height: 13.5 * scale,
         ),
         Paint()
           ..color = const Color(0xFF69F0AE)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.2,
+          ..strokeWidth = 2.3,
       );
     }
 
-    final isMoving = u.animState == UnitAnimState.move;
-    final walkCycle = isMoving ? math.sin(u.animTime * 12.0) : 0.0;
-    final walkBob = isMoving ? (walkCycle.abs() * -3.0 * scale) : 0.0;
-    final actionSwing = (u.animState == UnitAnimState.attack ||
-            u.animState == UnitAnimState.gather ||
-            u.animState == UnitAnimState.build)
-        ? math.sin(u.animTime * 11.0)
-        : 0.0;
+    final tex = GameTextures.instance;
+    final drew3D = _tryDraw3DSprite(
+      canvas: canvas,
+      u: u,
+      pos: pos,
+      zoom: zoom,
+      dir: dir,
+      screenFacingDx: screenFacingDx,
+      screenFacingDy: screenFacingDy,
+      alpha: alpha,
+      owner: owner,
+      teamColor: Color(palette.primaryArgb),
+      tex: tex,
+    );
 
-    final base = Offset(pos.dx, pos.dy + walkBob + fallOffset);
+    if (!drew3D) {
+      // Fallback sculpted miniature painter (used in headless tests before GPU images load)
+      final isMoving = u.animState == UnitAnimState.move;
+      final walkCycle = isMoving ? math.sin(u.animTime * 12.0) : 0.0;
+      final walkBob = isMoving ? (walkCycle.abs() * -3.0 * scale) : 0.0;
+      final actionSwing = (u.animState == UnitAnimState.attack ||
+              u.animState == UnitAnimState.gather ||
+              u.animState == UnitAnimState.build)
+          ? math.sin(u.animTime * 11.0)
+          : 0.0;
 
-    if (isCav) {
-      _drawSculptedCavalry(
-        canvas,
-        base,
-        scale,
-        dir,
-        teamColor,
-        teamDark,
-        teamAccent,
-        walkCycle,
-        actionSwing,
-        alpha,
-        owner,
-      );
-    } else if (isMythic) {
-      _drawSculptedMinotaur(
-        canvas,
-        base,
-        scale,
-        dir,
-        teamColor,
-        teamDark,
-        teamAccent,
-        walkCycle,
-        actionSwing,
-        alpha,
-        owner,
-      );
-    } else if (u.type == UnitType.villager) {
-      _drawSculptedVillager(
-        canvas,
-        u,
-        base,
-        scale,
-        dir,
-        teamColor,
-        teamDark,
-        walkCycle,
-        actionSwing,
-        alpha,
-        owner,
-      );
-    } else if (u.type == UnitType.infantry) {
-      _drawSculptedHoplite(
-        canvas,
-        base,
-        scale,
-        dir,
-        teamColor,
-        teamDark,
-        teamAccent,
-        walkCycle,
-        actionSwing,
-        alpha,
-        owner,
-      );
-    } else {
-      _drawSculptedArcher(
-        canvas,
-        base,
-        scale,
-        dir,
-        teamColor,
-        teamDark,
-        teamAccent,
-        walkCycle,
-        actionSwing,
-        alpha,
-        owner,
-      );
+      final base = Offset(pos.dx, pos.dy + walkBob + fallOffset);
+
+      if (isCav) {
+        _drawSculptedCavalry(
+          canvas,
+          base,
+          scale,
+          dir,
+          teamColor,
+          teamDark,
+          teamAccent,
+          walkCycle,
+          actionSwing,
+          alpha,
+          owner,
+        );
+      } else if (isMythic) {
+        _drawSculptedMinotaur(
+          canvas,
+          base,
+          scale,
+          dir,
+          teamColor,
+          teamDark,
+          teamAccent,
+          walkCycle,
+          actionSwing,
+          alpha,
+          owner,
+        );
+      } else if (u.type == UnitType.villager) {
+        _drawSculptedVillager(
+          canvas,
+          u,
+          base,
+          scale,
+          dir,
+          teamColor,
+          teamDark,
+          walkCycle,
+          actionSwing,
+          alpha,
+          owner,
+        );
+      } else if (u.type == UnitType.infantry) {
+        _drawSculptedHoplite(
+          canvas,
+          base,
+          scale,
+          dir,
+          teamColor,
+          teamDark,
+          teamAccent,
+          walkCycle,
+          actionSwing,
+          alpha,
+          owner,
+        );
+      } else {
+        _drawSculptedArcher(
+          canvas,
+          base,
+          scale,
+          dir,
+          teamColor,
+          teamDark,
+          teamAccent,
+          walkCycle,
+          actionSwing,
+          alpha,
+          owner,
+        );
+      }
     }
 
     // Floating Age-of-Mythology style '!' marker above every idle allied villager!
     if (isIdleLocalVillager && u.isAlive) {
       _drawIdleExclamationPin(
         canvas,
-        Offset(pos.dx, pos.dy - 32 * zoom + math.sin(animClock * 5.0 + u.id) * 2.5 * zoom),
+        Offset(
+          pos.dx,
+          pos.dy - 44 * zoom + math.sin(animClock * 5.0 + u.id) * 2.5 * zoom,
+        ),
         zoom,
       );
     }
@@ -202,10 +240,250 @@ class UnitPainter {
     if (u.isAlive && (selected || u.hp < u.maxHp)) {
       _drawHealthBar(
         canvas,
-        Offset(pos.dx, pos.dy - (isMythic ? 40 : (isCav ? 36 : 29)) * zoom),
-        (isMythic ? 32 : 24) * zoom,
+        Offset(pos.dx, pos.dy - (isMythic ? 54 : (isCav ? 52 : 40)) * zoom),
+        (isMythic ? 34 : 26) * zoom,
         (u.hp / u.maxHp).clamp(0.0, 1.0),
         Color(palette.primaryArgb),
+      );
+    }
+  }
+
+  /// Renders genuine 3D-rendered isometric unit sprites:
+  /// - 8-direction animated Blender 3D sheets for Villager, Hoplite, Archer, and Minotaur!
+  /// - AAA 3D-rendered armored Spartan Cavalry sprite with gallop bounce & attack lunge!
+  static bool _tryDraw3DSprite({
+    required Canvas canvas,
+    required UnitEntity u,
+    required Offset pos,
+    required double zoom,
+    required double dir,
+    required double screenFacingDx,
+    required double screenFacingDy,
+    required double alpha,
+    required PlayerRuntimeState owner,
+    required Color teamColor,
+    required GameTextures tex,
+  }) {
+    final hasForging = owner.completedUpgrades.contains(UpgradeType.forging);
+    final hasShields = owner.completedUpgrades.contains(UpgradeType.shields);
+    final hasFire = owner.completedUpgrades.contains(UpgradeType.fireArrows);
+    final hasTools = owner.completedUpgrades.contains(UpgradeType.gatheringTools);
+
+    // 1. 3D Armored Spartan Cavalry sprite
+    if (u.type == UnitType.cavalry) {
+      final img = tex.cavalrySprite;
+      if (img == null) return false;
+      final isMoving = u.animState == UnitAnimState.move;
+      final gallop = isMoving ? math.sin(u.animTime * 13.0) : 0.0;
+      final lunge = u.animState == UnitAnimState.attack
+          ? math.sin(u.animTime * 11.0) * 4.0 * zoom
+          : 0.0;
+      final drawSize = 62.0 * zoom;
+      final paint = Paint()
+        ..filterQuality = FilterQuality.medium
+        ..color = Colors.white.withValues(alpha: alpha);
+      if (u.hitFlashTimer > 0) {
+        paint.colorFilter =
+            const ColorFilter.mode(Color(0xAAFFFFFF), BlendMode.srcATop);
+      }
+
+      canvas.save();
+      canvas.translate(pos.dx + dir * lunge, pos.dy - gallop.abs() * 4.5 * zoom);
+      if (dir < 0) canvas.scale(-1.0, 1.0);
+      if (isMoving) canvas.rotate(gallop * 0.06);
+      final src = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
+      final dst = Rect.fromLTWH(
+        -drawSize * 0.5,
+        -drawSize * 0.92,
+        drawSize,
+        drawSize,
+      );
+      canvas.drawImageRect(img, src, dst, paint);
+      canvas.restore();
+
+      _draw3DUpgradeBadges(
+        canvas: canvas,
+        u: u,
+        pos: pos,
+        zoom: zoom,
+        dir: dir,
+        owner: owner,
+        teamColor: teamColor,
+        hasForging: hasForging,
+        hasShields: hasShields,
+        hasFire: hasFire,
+        hasTools: hasTools,
+      );
+      return true;
+    }
+
+    // 2. 8-Direction Animated Blender 3D Sprite Sheets (Villager, Hoplite, Archer, Minotaur)
+    final ui.Image? sheet = switch (u.type) {
+      UnitType.villager => tex.villagerSheet,
+      UnitType.infantry => tex.infantrySheet,
+      UnitType.archer => tex.archerSheet,
+      UnitType.mythic => tex.mythicSheet,
+      UnitType.cavalry => null,
+    };
+    if (sheet == null) return false;
+
+    // Exact 8-direction row from camera-projected screen facing vector:
+    // Row 0=W, 1=NW, 2=N, 3=NE, 4=E, 5=SE, 6=S, 7=SW
+    final angle = math.atan2(screenFacingDy, screenFacingDx);
+    final dirRow = (((angle + math.pi) / (math.pi * 0.25)).round()) & 7;
+
+    // Unified 16-column animation index:
+    // 0..3 Idle, 4..9 Walk (6 frames), 10..13 Attack/Gather/Build (4 frames), 14..15 Die
+    final int col;
+    switch (u.animState) {
+      case UnitAnimState.idle:
+        col = (u.animTime * 4.0).floor() % 4;
+      case UnitAnimState.move:
+        col = 4 + ((u.animTime * 11.0).floor() % 6);
+      case UnitAnimState.attack:
+      case UnitAnimState.gather:
+      case UnitAnimState.build:
+        col = 10 + ((u.animTime * 9.0).floor() % 4);
+      case UnitAnimState.dying:
+        col = u.deathTimer > 0.3 ? 14 : 15;
+    }
+
+    const framePx = 96.0;
+    final src = Rect.fromLTWH(col * framePx, dirRow * framePx, framePx, framePx);
+    final drawSize = (u.type == UnitType.mythic ? 72.0 : 54.0) * zoom;
+    final dst = Rect.fromLTWH(
+      pos.dx - drawSize * 0.5,
+      pos.dy - drawSize * 0.78,
+      drawSize,
+      drawSize,
+    );
+
+    final paint = Paint()
+      ..filterQuality = FilterQuality.medium
+      ..color = Colors.white.withValues(alpha: alpha);
+    if (u.hitFlashTimer > 0) {
+      paint.colorFilter =
+          const ColorFilter.mode(Color(0xAAFFFFFF), BlendMode.srcATop);
+    }
+
+    canvas.drawImageRect(sheet, src, dst, paint);
+
+    _draw3DUpgradeBadges(
+      canvas: canvas,
+      u: u,
+      pos: pos,
+      zoom: zoom,
+      dir: dir,
+      owner: owner,
+      teamColor: teamColor,
+      hasForging: hasForging,
+      hasShields: hasShields,
+      hasFire: hasFire,
+      hasTools: hasTools,
+    );
+    return true;
+  }
+
+  /// Renders crisp visual upgrade auras, team shoulder pennant, and carried villager resource bundles
+  /// directly onto the 3D-rendered unit sprites.
+  static void _draw3DUpgradeBadges({
+    required Canvas canvas,
+    required UnitEntity u,
+    required Offset pos,
+    required double zoom,
+    required double dir,
+    required PlayerRuntimeState owner,
+    required Color teamColor,
+    required bool hasForging,
+    required bool hasShields,
+    required bool hasFire,
+    required bool hasTools,
+  }) {
+    if (!u.isAlive) return;
+
+    // Subtle protective armor aura ring for Shields upgrade
+    if (hasShields && u.type != UnitType.villager) {
+      canvas.drawOval(
+        Rect.fromCenter(
+          center: Offset(pos.dx, pos.dy + 1.5 * zoom),
+          width: (u.type == UnitType.cavalry ? 32 : 24) * zoom,
+          height: 11.5 * zoom,
+        ),
+        Paint()
+          ..color = const Color(0xAAFFE082)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+    }
+
+    // Golden weapon spark aura for Forging on melee & mythic warriors
+    if (hasForging &&
+        (u.type == UnitType.infantry ||
+            u.type == UnitType.cavalry ||
+            u.type == UnitType.mythic)) {
+      final glintPos = Offset(
+        pos.dx + dir * (u.type == UnitType.mythic ? 16 : 12) * zoom,
+        pos.dy - (u.type == UnitType.mythic ? 28 : 20) * zoom,
+      );
+      canvas.drawCircle(
+        glintPos,
+        5.5 * zoom,
+        Paint()..color = const Color(0x55FFD54F),
+      );
+      canvas.drawCircle(
+        glintPos,
+        2.4 * zoom,
+        Paint()..color = const Color(0xEEFFF59D),
+      );
+    }
+
+    // Blazing flame glow at Archer's bow when Fire Arrows researched
+    if (hasFire && u.type == UnitType.archer) {
+      final tip = Offset(pos.dx + dir * 11 * zoom, pos.dy - 19 * zoom);
+      canvas.drawCircle(tip, 5.0 * zoom, Paint()..color = const Color(0x66FF9800));
+      canvas.drawCircle(tip, 2.5 * zoom, Paint()..color = const Color(0xFFFF6D00));
+      canvas.drawCircle(tip, 1.2 * zoom, Paint()..color = const Color(0xFFFFF59D));
+    }
+
+    // Golden artisan gleam on Villager with Gathering Tools
+    if (hasTools && u.type == UnitType.villager) {
+      canvas.drawCircle(
+        Offset(pos.dx + dir * 8 * zoom, pos.dy - 22 * zoom),
+        3.2 * zoom,
+        Paint()..color = const Color(0xAAFFD54F),
+      );
+    }
+
+    // Carried resource bundle indicator for Villagers
+    if (u.type == UnitType.villager &&
+        u.carryingAmount > 0 &&
+        u.carryingType != null) {
+      final bPos = Offset(pos.dx - dir * 10 * zoom, pos.dy - 18 * zoom);
+      final c = switch (u.carryingType!) {
+        ResourceType.wood => const Color(0xFF795548),
+        ResourceType.food => const Color(0xFFE53935),
+        ResourceType.gold => const Color(0xFFFFD54F),
+      };
+      canvas.drawCircle(bPos, 5.2 * zoom, Paint()..color = const Color(0xCC1A120B));
+      canvas.drawCircle(bPos, 4.0 * zoom, Paint()..color = c);
+    }
+
+    // Mythic Age III tiny golden star emblem above veteran warriors
+    if (owner.age == AgeLevel.mythic && u.type != UnitType.villager) {
+      final topY = pos.dy -
+          (u.type == UnitType.mythic
+              ? 46
+              : (u.type == UnitType.cavalry ? 44 : 34)) *
+              zoom;
+      canvas.drawCircle(
+        Offset(pos.dx, topY),
+        3.2 * zoom,
+        Paint()..color = const Color(0xFFFFD54F),
+      );
+      canvas.drawCircle(
+        Offset(pos.dx, topY),
+        1.6 * zoom,
+        Paint()..color = teamColor,
       );
     }
   }

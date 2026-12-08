@@ -1351,10 +1351,10 @@ class IsoWorldPainter extends CustomPainter {
     final pos = camera.worldToScreen(u.x, u.y, size);
     final owner = sim.players[u.playerId]!;
 
-    // Project unit's world facing vector into current camera view so units face accurately as you orbit!
+    // Project unit's world facing vector into current camera view so 8-direction 3D sprites
+    // rotate accurately in real time as you orbit 360°!
     final f0 = camera.worldToScreen(u.x, u.y, size);
     final f1 = camera.worldToScreen(u.x + u.facingX, u.y + u.facingY, size);
-    final dir = (f1.dx - f0.dx) >= 0 ? 1.0 : -1.0;
 
     final isIdleLocalVillager = u.playerId == sim.config.localPlayerId &&
         u.isAlive &&
@@ -1369,7 +1369,8 @@ class IsoWorldPainter extends CustomPainter {
       u: u,
       pos: pos,
       zoom: camera.zoom,
-      dir: dir,
+      screenFacingDx: f1.dx - f0.dx,
+      screenFacingDy: f1.dy - f0.dy,
       animClock: animClock,
       selected: selected,
       isIdleLocalVillager: isIdleLocalVillager,
